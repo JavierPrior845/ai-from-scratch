@@ -155,12 +155,79 @@ class LayerNorm(nn.Module):
 
 
 # ------------------------------------------------------------------------------
-# 5. Demostración y Verificación de Dimensiones
+# 5. Clase PyTorch para el Bloque 3: Causal Self-Attention (1 Cabeza)
+# ------------------------------------------------------------------------------
+class CausalSelfAttention(nn.Module):
+    """Bloque 3: Mecanismo de Causal Self-Attention de 1 Cabeza (Single-Head)
+
+    Calcula la atención entre tokens en la dimensión d_model:
+    - Query (Q = X @ W_Q): Lo que cada token 'busca' comprender de su contexto.
+    - Key (K = X @ W_K): La 'etiqueta/descriptor' de lo que cada token ofrece a los demás.
+    - Value (V = X @ W_V): El 'contenido informativo real' que cada token transmitirá.
+    - Q @ K^T: Mide la afinidad/relevancia entre la búsqueda de i y la etiqueta de j.
+    - A @ V: Transfiere la información de V ponderada por los pesos de atención A.
+    """
+
+    def __init__(self, d_model: int, max_len: int):
+        super().__init__()
+        # Proyecciones lineales para Query, Key y Value
+        self.q_proj = nn.Linear(d_model, d_model, bias=False)
+        self.k_proj = nn.Linear(d_model, d_model, bias=False)
+        self.v_proj = nn.Linear(d_model, d_model, bias=False)
+
+        # Proyección de salida W_O
+        self.out_proj = nn.Linear(d_model, d_model, bias=False)
+
+        # Máscara Causal fija (L x L): Matriz triangular de unos (tril)
+        # register_buffer guarda el tensor en el módulo sin ser un parámetro entrenable
+        mask = torch.tril(torch.ones(max_len, max_len))
+        self.register_buffer("mask", mask)
+
+    def forward(self, x: torch.Tensor):
+        """Args:
+            x: Tensor de entrada normalizado de dimensión (B, L, d_model)
+
+        Returns:
+            y_att: Tensor de salida de atención de dimensión (B, L, d_model)
+            Q, K, V: Tensores proyectados de dimensión (B, L, d_model)
+            attention_weights: Matriz de atención enmascarada con Softmax (B, L, L)
+        """
+        B, L, d_model = x.shape
+
+        # 1. Proyecciones Lineales: (B, L, d_model) -> (B, L, d_model)
+        Q = self.q_proj(x)
+        K = self.k_proj(x)
+        V = self.v_proj(x)
+
+        # 2. Producto Punto Escalado: S = (Q @ K^T) / sqrt(d_model) -> (B, L, L)
+        # Multiplicación matricial: [B, L, d_model] @ [B, d_model, L] -> [B, L, L]
+        scores = torch.matmul(Q, K.transpose(-2, -1)) / (d_model**0.5)
+
+        # 3. Enmascaramiento Causal (Masking)
+        # Donde la máscara sea 0 (triángulo superior estricto / futuro), colocamos -inf
+        scores = scores.masked_fill(self.mask[:L, :L] == 0, float("-inf"))
+
+        # 4. Pesos de Atención Softmax (por filas, dim=-1)
+        # Los valores -inf pasan a ser exactamente 0.0 en la probabilidad
+        attention_weights = torch.softmax(scores, dim=-1)
+
+        # 5. Ponderación de Valores: A @ V -> [B, L, L] @ [B, L, d_model] -> [B, L, d_model]
+        out = torch.matmul(attention_weights, V)
+
+        # 6. Proyección final de salida W_O
+        y_att = self.out_proj(out)
+
+        return y_att, Q, K, V, attention_weights
+
+
+# ------------------------------------------------------------------------------
+# 6. Demostración y Verificación de Dimensiones
 # ------------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Instanciamos los bloques 1 y 2
+    # Instanciamos los bloques 1, 2 y 3
     embedding_block = InputEmbeddingBlock(vocab_size, d_model, max_len)
     layernorm_block = LayerNorm(d_model)
+    attention_block = CausalSelfAttention(d_model, max_len)
 
     # Lote de ejemplo (Batch)
     raw_seq1 = text[:max_len]
@@ -180,15 +247,29 @@ if __name__ == "__main__":
     print("✅ ¡Bloque 1 de Entrada y Tokenización implementado con éxito!\n")
 
     print("--- 4. EJECUCIÓN BLOQUE 2 (LAYERNORM) ---")
-    # Estadísticas de X antes de LayerNorm (primer token del primer elemento del batch)
     print(f"X antes de LayerNorm -> Media: {x[0, 0].mean().item():.4f}, Varianza: {x[0, 0].var(unbiased=False).item():.4f}")
 
     # Pasamos X por el Bloque 2
     x_norm, mean, var = layernorm_block(x)
 
     print(f"Tensor Normalizado (X_norm) [B, L, d_model]: {x_norm.shape}")
-    # Estadísticas de X_norm después de LayerNorm (primer token del primer elemento del batch)
     print(f"X_norm después de LayerNorm -> Media: {x_norm[0, 0].mean().item():.4f}, Varianza: {x_norm[0, 0].var(unbiased=False).item():.4f}")
+    print("✅ ¡Bloque 2 de Normalización de Capa (LayerNorm) implementado con éxito!\n")
 
-    print("✅ ¡Bloque 2 de Normalización de Capa (LayerNorm) implementado con éxito!")
+    print("--- 5. EJECUCIÓN BLOQUE 3 (CAUSAL SELF-ATTENTION - 1 CABEZA) ---")
+    # Pasamos X_norm por el Bloque 3
+    y_att, Q, K, V, att_weights = attention_block(x_norm)
+
+    print(f"Tensor Query (Q) [B, L, d_model]: {Q.shape}")
+    print(f"Tensor Key (K) [B, L, d_model]: {K.shape}")
+    print(f"Tensor Value (V) [B, L, d_model]: {V.shape}")
+    print(f"Matriz de Pesos de Atención (A) [B, L, L]: {att_weights.shape}")
+    print(f"Tensor Final de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
+
+    # Verificamos la propiedad Causal en la matriz de atención (el triángulo superior debe ser 0.0)
+    future_sum = att_weights[0].triu(diagonal=1).sum().item()
+    print(f"Suma de pesos asignados a posiciones futuras (debe ser 0.0): {future_sum:.4f}")
+
+    print("✅ ¡Bloque 3 de Causal Self-Attention (1 Cabeza) implementado con éxito!")
+
 
