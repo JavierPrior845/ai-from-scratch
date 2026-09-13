@@ -41,6 +41,9 @@ def decode(l: list[int]) -> str:
     """Convierte una lista de IDs discretos de vuelta a una cadena de texto."""
     return "".join([id_to_char[i] for i in l])
 
+def residual_sum(x_res1: torch.Tensor, y_att: torch.Tensor) -> torch.Tensor:
+    x_res1 = x + y_att
+    return x_res1
 
 # Ejemplo de tokenización sobre una frase de El Quijote
 sample_text = "En un lugar de la Mancha"
@@ -270,6 +273,16 @@ if __name__ == "__main__":
     future_sum = att_weights[0].triu(diagonal=1).sum().item()
     print(f"Suma de pesos asignados a posiciones futuras (debe ser 0.0): {future_sum:.4f}")
 
-    print("✅ ¡Bloque 3 de Causal Self-Attention (1 Cabeza) implementado con éxito!")
+    print("✅ ¡Bloque 3 de Causal Self-Attention (1 Cabeza) implementado con éxito!\n")
+
+    print("--- 6. EJECUCIÓN BLOQUE 4 (PRIMERA CONEXIÓN RESIDUAL) ---")
+    # Suma residual: X_res1 = X + Y_att
+    x_res1 = residual_sum(x, y_att)
+
+    print(f"Tensor de Entrada Original (X) [B, L, d_model]: {x.shape}")
+    print(f"Tensor Salida de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
+    print(f"Tensor con Conexión Residual (X_res1 = X + Y_att) [B, L, d_model]: {x_res1.shape}")
+    print("✅ ¡Bloque 4 de Conexión Residual implementado con éxito!")
+
 
 
