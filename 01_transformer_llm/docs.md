@@ -4,37 +4,29 @@ Para implementar un Transformer autoregresivo (*Decoder-only*) desde cero, la ar
 
 ### Bloque 1: Entrada, Tokenización y Embeddings
 
-Este bloque convierte texto crudo en representaciones vectoriales densas y añade información sobre el orden de la secuencia.
+Este bloque convierte texto crudo en representaciones vectoriales densas y añade información sobre el orden secuencial de la secuencia.
 
-* **Valores y Matrices involucrados:**
-    * **Vocabulario ($V$):** Conjunto finito predefinido de tokens de tamaño $\vert{}V\vert{}$ (por ejemplo, 50.000 tokens).
+* **Valores, Tensores y Matrices involucrados:**
+    * **Vocabulario ($V$):** Conjunto finito predefinido de tokens de tamaño $|V|$ (ej. 88 caracteres únicos en nuestro script).
+    * **Tensor de IDs de entrada (`idx` / $T$):** Tensor entero discreto de dimensiones $[B, L]$ (donde $B$ es el tamaño de *batch* y $L$ es la longitud de contexto $max\_len$).
+    * **Matriz de Embedding de Tokens ($W_E$ / `self.token_embedding`):** Matriz de parámetros entrenables de dimensiones $|V| \times d_{model}$. Funciona como una tabla de búsqueda (*lookup table*) implementada mediante `nn.Embedding`.
+    * **Matriz de Posición ($P$ / `self.position_embedding`):** Matriz de dimensiones $L \times d_{model}$ (en nuestro caso, una matriz de pesos aprendible de $max\_len \times d_{model}$).
+    * **Tensor de Embedding de Tokens ($X_{tok}$):** Tensor de dimensiones $[B, L, d_{model}]$ resultante del lookup de cada ID en $W_E$.
+    * **Tensor de Embedding Posicional ($X_{pos}$):** Tensor de dimensiones $[L, d_{model}]$ que asigna un vector a cada posición de contexto $0, 1, \dots, L-1$.
+    * **Tensor de Entrada al Transformer ($X$):** Tensor resultado final de dimensiones $[B, L, d_{model}]$ que combina la semántica y la posición.
 
-
-    * **Secuencia de IDs de entrada ($T$):** Vector discreto de enteros $[t_1, t_2, \dots, t_L]$ de longitud de contexto $L$.
-
-
-    * **Matriz de Embedding de Tokens ($W_E$):** Matriz de parámetros entrenables con dimensiones $\vert{}V\vert{} \times d_{model}$.
-
-
-    * **Matriz o Función de Posición ($P$):** Matriz de dimensiones $L \times d_{model}$ (pueden ser funciones sinusoidales fijas como en el paper original o una matriz de pesos aprendible).
-
-* **De dónde vienen:**
-    * Los IDs proceden del algoritmo de tokenización sobre el texto.
-
-
-    * $W_E$ y $P$ se inicializan aleatoriamente y sus pesos se optimizan durante el entrenamiento.
-
+* **De dónde vienen y cómo funcionan:**
+    * **Proceso de Tokenización (`encode`):** El texto crudo se mapea a índices numéricos discretos (`idx`), por ejemplo: `'E'` $\rightarrow 28$.
+    * **Funcionamiento de `nn.Embedding` (Lookup Table):** No aplica una fórmula matemática fija en caliente, sino que realiza un acceso directo a filas de matriz. El ID entero $28$ selecciona la fila $28$ de la matriz $W_E$, devolviendo un vector denso de 64 números ($d_{model}$). Sus pesos se inicializan aleatoriamente y se optimizan mediante *backpropagation*.
+    * **Broadcasting de la Suma Posicional:** Como $X_{tok} \in \mathbb{R}^{B \times L \times d_{model}}$ y $X_{pos} \in \mathbb{R}^{L \times d_{model}}$, PyTorch realiza *broadcasting* automático sumando el mismo vector posicional a cada una de las $B$ secuencias del batch.
+    * **Rol del método `forward` en PyTorch:** Mientras que `__init__` reserva e inicializa las capas y parámetros (`token_embedding` y `position_embedding`), `forward(idx)` especifica el flujo de cálculo (la propagación hacia adelante). En PyTorch no se invoca `forward()` explícitamente, sino que se llama a la instancia `embedding_block(idx)`, lo que ejecuta `forward` mientras gestiona internamente los gradientes y el cálculo del grafo.
 
 * **Operaciones y orden:**
-    1. **Lookup de Tokens:** Se busca la fila correspondiente a cada ID en $W_E$ para formar el tensor $X_{tok} \in \mathbb{R}^{L \times d_{model}}$.
+    1. **Lookup de Tokens:** `x_tok = self.token_embedding(idx)` $\rightarrow [B, L, d_{model}]$.
+    2. **Lookup de Posiciones:** `x_pos = self.position_embedding(positions)` $\rightarrow [L, d_{model}]$.
+    3. **Suma Posicional:** `X = x_tok + x_pos` $\rightarrow [B, L, d_model]$.
 
-
-    2. **Suma Posicional:** Se calcula la suma elemento a elemento: $X = X_{tok} + P$.
-
-
-* **Finalidad:** Proyectar cada símbolo discreto a un espacio continuo de alta dimensión ($d_{model}$) donde las distancias y direcciones tengan significado semántico, asegurando además que el modelo reconozca el orden secuencial de las palabras.
-
-
+* **Finalidad:** Proyectar cada símbolo discreto a un espacio continuo de alta dimensión ($d_{model}$) donde las distancias y direcciones tengan significado semántico, asegurando además que el modelo reconozca el orden secuencial de las palabras antes de enviarlo a las cabeceras de Atención.
 
 ---
 
@@ -43,28 +35,28 @@ Este bloque convierte texto crudo en representaciones vectoriales densas y añad
 Se aplica antes de cada sub-bloque para estabilizar el flujo de activaciones y gradientes.
 
 * **Valores y Matrices involucrados:**
-* **Tensor de entrada ($X$):** Activaciones de dimensiones $L \times d_{model}$.
+    * **Tensor de entrada ($X$):** Activaciones de dimensiones $L \times d_{model}$.
 
 
-* **Vectores de escala ($\gamma$) y desplazamiento ($\beta$):** Vectores aprendibles de dimensión $d_{model}$.
+    * **Vectores de escala ($\gamma$) y desplazamiento ($\beta$):** Vectores aprendibles de dimensión $d_{model}$.
 
 
-* **Épsilon ($\epsilon$):** Escalar constante pequeño (ej. $10^{-5}$) para evitar divisiones por cero.
+    * **Épsilon ($\epsilon$):** Escalar constante pequeño (ej. $10^{-5}$) para evitar divisiones por cero.
 
 
 * **De dónde vienen:**
-* $X$ proviene de la entrada o del residuo de la capa anterior.
+    * $X$ proviene de la entrada o del residuo de la capa anterior.
 
 
-* $\gamma$ y $\beta$ son parámetros aprendidos del modelo.
+    * $\gamma$ y $\beta$ son parámetros aprendidos del modelo.
 
 
 
 
 * **Operaciones y orden:**
-1. **Media y Varianza:** Calcular la media $\mu$ y la varianza $\sigma^2$ a lo largo de la dimensión de características ($d_{model}$) para cada posición de token de forma independiente.
-2. **Estandarización:** $\hat{X} = \frac{X - \mu}{\sqrt{\sigma^2 + \epsilon}}$.
-3. **Escalado y Desplazamiento:** $X_{norm} = \gamma \odot \hat{X} + \beta$.
+    1. **Media y Varianza:** Calcular la media $\mu$ y la varianza $\sigma^2$ a lo largo de la dimensión de características ($d_{model}$) para cada posición de token de forma independiente.
+    2. **Estandarización:** $\hat{X} = \frac{X - \mu}{\sqrt{\sigma^2 + \epsilon}}$.
+    3. **Escalado y Desplazamiento:** $X_{norm} = \gamma \odot \hat{X} + \beta$.
 
 
 * **Finalidad:** Mantener una media cercana a 0 y varianza cercana a 1 por vector de token, evitando que las activaciones exploten o se desvanezcan al apilar muchas capas.
