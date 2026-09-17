@@ -41,9 +41,6 @@ def decode(l: list[int]) -> str:
     """Convierte una lista de IDs discretos de vuelta a una cadena de texto."""
     return "".join([id_to_char[i] for i in l])
 
-def residual_sum(x_res1: torch.Tensor, y_att: torch.Tensor) -> torch.Tensor:
-    x_res1 = x + y_att
-    return x_res1
 
 # Ejemplo de tokenización sobre una frase de El Quijote
 sample_text = "En un lugar de la Mancha"
@@ -224,13 +221,55 @@ class CausalSelfAttention(nn.Module):
 
 
 # ------------------------------------------------------------------------------
-# 6. Demostración y Verificación de Dimensiones
+# 6. Clase PyTorch para el Bloque 5: Perceptrón Multicapa / Feed-Forward (MLP)
+# ------------------------------------------------------------------------------
+class FeedForward(nn.Module):
+    """Bloque 5: Red Feed-Forward Posición a Posición (MLP)
+
+    Procesa cada vector de token de forma independiente:
+    1. Proyección lineal de expansión: d_model -> 4 * d_model (64 -> 256)
+    2. Activación no lineal GELU
+    3. Proyección lineal de reducción: 4 * d_model -> d_model (256 -> 64)
+    """
+
+    def __init__(self, d_model: int):
+        super().__init__()
+        d_ff = 4 * d_model
+        self.fc1 = nn.Linear(d_model, d_ff)
+        self.gelu = nn.GELU()
+        self.fc2 = nn.Linear(d_ff, d_model)
+
+    def forward(self, x: torch.Tensor):
+        """Args:
+            x: Tensor de entrada (B, L, d_model)
+
+        Returns:
+            y_mlp: Tensor procesado de dimensión (B, L, d_model)
+            h_lin: Tensor proyectado de expansión (B, L, 4 * d_model)
+            h_act: Tensor tras activación GELU (B, L, 4 * d_model)
+        """
+        # 1. Expansión: (B, L, d_model) -> (B, L, 4 * d_model)
+        h_lin = self.fc1(x)
+
+        # 2. Activación No Lineal GELU
+        h_act = self.gelu(h_lin)
+
+        # 3. Reducción: (B, L, 4 * d_model) -> (B, L, d_model)
+        y_mlp = self.fc2(h_act)
+
+        return y_mlp, h_lin, h_act
+
+
+# ------------------------------------------------------------------------------
+# 7. Demostración y Verificación de Dimensiones
 # ------------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Instanciamos los bloques 1, 2 y 3
+    # Instanciamos los bloques
     embedding_block = InputEmbeddingBlock(vocab_size, d_model, max_len)
-    layernorm_block = LayerNorm(d_model)
+    layernorm1 = LayerNorm(d_model)
     attention_block = CausalSelfAttention(d_model, max_len)
+    layernorm2 = LayerNorm(d_model)
+    mlp_block = FeedForward(d_model)
 
     # Lote de ejemplo (Batch)
     raw_seq1 = text[:max_len]
@@ -249,19 +288,19 @@ if __name__ == "__main__":
     print(f"Tensor Final de Entrada al Transformer (X = X_tok + P) [B, L, d_model]: {x.shape}")
     print("✅ ¡Bloque 1 de Entrada y Tokenización implementado con éxito!\n")
 
-    print("--- 4. EJECUCIÓN BLOQUE 2 (LAYERNORM) ---")
-    print(f"X antes de LayerNorm -> Media: {x[0, 0].mean().item():.4f}, Varianza: {x[0, 0].var(unbiased=False).item():.4f}")
+    print("--- 4. EJECUCIÓN BLOQUE 2 (LAYERNORM 1) ---")
+    print(f"X antes de LayerNorm 1 -> Media: {x[0, 0].mean().item():.4f}, Varianza: {x[0, 0].var(unbiased=False).item():.4f}")
 
-    # Pasamos X por el Bloque 2
-    x_norm, mean, var = layernorm_block(x)
+    # Pasamos X por la primera LayerNorm
+    x_norm1, mean1, var1 = layernorm1(x)
 
-    print(f"Tensor Normalizado (X_norm) [B, L, d_model]: {x_norm.shape}")
-    print(f"X_norm después de LayerNorm -> Media: {x_norm[0, 0].mean().item():.4f}, Varianza: {x_norm[0, 0].var(unbiased=False).item():.4f}")
-    print("✅ ¡Bloque 2 de Normalización de Capa (LayerNorm) implementado con éxito!\n")
+    print(f"Tensor Normalizado (X_norm1) [B, L, d_model]: {x_norm1.shape}")
+    print(f"X_norm1 después de LayerNorm 1 -> Media: {x_norm1[0, 0].mean().item():.4f}, Varianza: {x_norm1[0, 0].var(unbiased=False).item():.4f}")
+    print("✅ ¡Bloque 2 de Normalización de Capa 1 implementado con éxito!\n")
 
     print("--- 5. EJECUCIÓN BLOQUE 3 (CAUSAL SELF-ATTENTION - 1 CABEZA) ---")
-    # Pasamos X_norm por el Bloque 3
-    y_att, Q, K, V, att_weights = attention_block(x_norm)
+    # Pasamos X_norm1 por el Bloque 3
+    y_att, Q, K, V, att_weights = attention_block(x_norm1)
 
     print(f"Tensor Query (Q) [B, L, d_model]: {Q.shape}")
     print(f"Tensor Key (K) [B, L, d_model]: {K.shape}")
@@ -269,20 +308,41 @@ if __name__ == "__main__":
     print(f"Matriz de Pesos de Atención (A) [B, L, L]: {att_weights.shape}")
     print(f"Tensor Final de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
 
-    # Verificamos la propiedad Causal en la matriz de atención (el triángulo superior debe ser 0.0)
     future_sum = att_weights[0].triu(diagonal=1).sum().item()
     print(f"Suma de pesos asignados a posiciones futuras (debe ser 0.0): {future_sum:.4f}")
-
     print("✅ ¡Bloque 3 de Causal Self-Attention (1 Cabeza) implementado con éxito!\n")
 
     print("--- 6. EJECUCIÓN BLOQUE 4 (PRIMERA CONEXIÓN RESIDUAL) ---")
-    # Suma residual: X_res1 = X + Y_att
-    x_res1 = residual_sum(x, y_att)
+    # Primera suma residual: X_res1 = X + Y_att
+    x_res1 = x + y_att
 
     print(f"Tensor de Entrada Original (X) [B, L, d_model]: {x.shape}")
     print(f"Tensor Salida de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
     print(f"Tensor con Conexión Residual (X_res1 = X + Y_att) [B, L, d_model]: {x_res1.shape}")
-    print("✅ ¡Bloque 4 de Conexión Residual implementado con éxito!")
+    print("✅ ¡Bloque 4 de Conexión Residual 1 implementado con éxito!\n")
+
+    print("--- 7. EJECUCIÓN BLOQUE 5 (LAYERNORM 2 + FEED-FORWARD / MLP) ---")
+    # Segunda LayerNorm sobre X_res1
+    x_norm2, mean2, var2 = layernorm2(x_res1)
+    print(f"Tensor Normalizado 2 (X_norm2) [B, L, d_model]: {x_norm2.shape}")
+
+    # Pasamos X_norm2 por la MLP
+    y_mlp, h_lin, h_act = mlp_block(x_norm2)
+
+    print(f"Tensor de Expansión Linear (H_lin) [B, L, 4 * d_model]: {h_lin.shape}")
+    print(f"Tensor tras Activación GELU (H_act) [B, L, 4 * d_model]: {h_act.shape}")
+    print(f"Tensor Salida MLP (Y_mlp) [B, L, d_model]: {y_mlp.shape}")
+    print("✅ ¡Bloque 5 de Perceptrón Multicapa (MLP) implementado con éxito!\n")
+
+    print("--- 8. EJECUCIÓN BLOQUE 6 (SEGUNDA CONEXIÓN RESIDUAL) ---")
+    # Segunda suma residual: X_res2 = X_res1 + Y_mlp
+    x_res2 = x_res1 + y_mlp
+
+    print(f"Tensor Entrada al Sub-bloque MLP (X_res1) [B, L, d_model]: {x_res1.shape}")
+    print(f"Tensor Salida del MLP (Y_mlp) [B, L, d_model]: {y_mlp.shape}")
+    print(f"Tensor Final del Bloque Transformer (X_res2 = X_res1 + Y_mlp) [B, L, d_model]: {x_res2.shape}")
+    print("✅ ¡Bloque Transformer completo (Atención + MLP + Residuales) ejecutado con éxito!")
+
 
 
 
