@@ -261,87 +261,129 @@ class FeedForward(nn.Module):
 
 
 # ------------------------------------------------------------------------------
-# 7. Demostración y Verificación de Dimensiones
+# 7. Bloque Transformer Completo (TransformerBlock)
+# ------------------------------------------------------------------------------
+class TransformerBlock(nn.Module):
+    """Bloque Transformer completo (Pre-LayerNorm architecture):
+
+    1. LayerNorm 1 + Causal Self-Attention + Residual Connection
+    2. LayerNorm 2 + FeedForward (MLP) + Residual Connection
+    """
+
+    def __init__(self, d_model: int, max_len: int):
+        super().__init__()
+        self.ln1 = LayerNorm(d_model)
+        self.attn = CausalSelfAttention(d_model, max_len)
+        self.ln2 = LayerNorm(d_model)
+        self.mlp = FeedForward(d_model)
+
+    def forward(self, x: torch.Tensor):
+        # 1. Pre-LayerNorm + Atención + Residual 1
+        x_norm1, _, _ = self.ln1(x)
+        x_att, _, _, _, _ = self.attn(x_norm1)
+        x = x + x_att
+
+        # 2. Pre-LayerNorm + MLP + Residual 2
+        x_norm2, _, _ = self.ln2(x)
+        x_mlp, _, _ = self.mlp(x_norm2)
+        x = x + x_mlp
+
+        return x
+
+
+# ------------------------------------------------------------------------------
+# 8. Modelo Transformer Completo Decoder-Only (TransformerLM)
+# ------------------------------------------------------------------------------
+class TransformerLM(nn.Module):
+    """Modelo Transformer Decoder-Only Completo:
+
+    - Bloque 1: Input Embedding + Positional Embedding
+    - N Bloques Transformer (TransformerBlock)
+    - LayerNorm Final
+    - Bloque 7: Proyección Final al Vocabulario (LM Head W_U) -> Logits [B, L, |V|]
+    """
+
+    def __init__(
+        self, vocab_size: int, d_model: int, max_len: int, num_layers: int = 4
+    ):
+        super().__init__()
+        self.token_embedding = nn.Embedding(vocab_size, d_model)
+        self.position_embedding = nn.Embedding(max_len, d_model)
+
+        # N capas independientes apiladas en un ModuleList
+        self.blocks = nn.ModuleList(
+            [TransformerBlock(d_model, max_len) for _ in range(num_layers)]
+        )
+
+        # LayerNorm final
+        self.ln_f = LayerNorm(d_model)
+
+        # Bloque 7: Cabeza de lenguaje (LM Head W_U) -> Proyecta d_model a vocab_size
+        self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
+
+    def forward(self, idx: torch.Tensor):
+        """Args:
+            idx: Tensor de IDs de entrada (B, L)
+
+        Returns:
+            logits: Tensor de predicciones sin normalizar (B, L, vocab_size)
+        """
+        B, L = idx.shape
+
+        # 1. Embeddings de Token y Posición
+        x_tok = self.token_embedding(idx)
+        positions = torch.arange(0, L, device=idx.device)
+        x_pos = self.position_embedding(positions)
+        x = x_tok + x_pos  # (B, L, d_model)
+
+        # 2. Pase secuencial a través de las N capas del Transformer
+        for block in self.blocks:
+            x = block(x)
+
+        # 3. LayerNorm Final
+        x_final, _, _ = self.ln_f(x)
+
+        # 4. Bloque 7: Proyección final a Logits del Vocabulario (W_U)
+        logits = self.lm_head(x_final)  # (B, L, vocab_size)
+
+        return logits
+
+
+# ------------------------------------------------------------------------------
+# 9. Demostración y Verificación del Modelo Completo
 # ------------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Instanciamos los bloques
-    embedding_block = InputEmbeddingBlock(vocab_size, d_model, max_len)
-    layernorm1 = LayerNorm(d_model)
-    attention_block = CausalSelfAttention(d_model, max_len)
-    layernorm2 = LayerNorm(d_model)
-    mlp_block = FeedForward(d_model)
+    # Hiperparámetros
+    num_layers = 4
+
+    print("--- 3. EJECUCIÓN DEL MODELO TRANSFORMER COMPLETO (N = 4 CAPAS) ---")
+    # Instanciamos el modelo Transformer de 4 capas
+    model = TransformerLM(
+        vocab_size=vocab_size,
+        d_model=d_model,
+        max_len=max_len,
+        num_layers=num_layers,
+    )
 
     # Lote de ejemplo (Batch)
     raw_seq1 = text[:max_len]
     raw_seq2 = text[100 : 100 + max_len]
-
     batch_ids = torch.tensor([encode(raw_seq1), encode(raw_seq2)], dtype=torch.long)
 
-    print("--- 3. EJECUCIÓN BLOQUE 1 (EMBEDDINGS) ---")
-    print(f"Tensor de IDs de entrada (idx) [B, L]: {batch_ids.shape}")
+    print(f"Tensor de entrada (idx) [B, L]: {batch_ids.shape}")
 
-    # Pasamos los IDs por el Bloque 1
-    x, x_tok, x_pos = embedding_block(batch_ids)
+    # Pasamos el batch por el modelo completo de N capas
+    logits = model(batch_ids)
 
-    print(f"Tensor de Embeddings de Token (X_tok) [B, L, d_model]: {x_tok.shape}")
-    print(f"Tensor de Embeddings Posicionales (P) [L, d_model]: {x_pos.shape}")
-    print(f"Tensor Final de Entrada al Transformer (X = X_tok + P) [B, L, d_model]: {x.shape}")
-    print("✅ ¡Bloque 1 de Entrada y Tokenización implementado con éxito!\n")
+    print(f"Número de capas apiladas (N): {len(model.blocks)}")
+    print(f"Tensor de Logits de salida (Bloque 7) [B, L, vocab_size]: {logits.shape}")
 
-    print("--- 4. EJECUCIÓN BLOQUE 2 (LAYERNORM 1) ---")
-    print(f"X antes de LayerNorm 1 -> Media: {x[0, 0].mean().item():.4f}, Varianza: {x[0, 0].var(unbiased=False).item():.4f}")
+    # Calculamos las probabilidades con Softmax sobre la última dimensión (vocab_size)
+    probs = torch.softmax(logits, dim=-1)
+    print(f"Tensor de Probabilidades (Softmax) [B, L, vocab_size]: {probs.shape}")
 
-    # Pasamos X por la primera LayerNorm
-    x_norm1, mean1, var1 = layernorm1(x)
+    print("\n✅ ¡Modelo Transformer Completo (Decoder-Only) de 4 capas y Bloque 7 (LM Head) verificado con éxito!")
 
-    print(f"Tensor Normalizado (X_norm1) [B, L, d_model]: {x_norm1.shape}")
-    print(f"X_norm1 después de LayerNorm 1 -> Media: {x_norm1[0, 0].mean().item():.4f}, Varianza: {x_norm1[0, 0].var(unbiased=False).item():.4f}")
-    print("✅ ¡Bloque 2 de Normalización de Capa 1 implementado con éxito!\n")
-
-    print("--- 5. EJECUCIÓN BLOQUE 3 (CAUSAL SELF-ATTENTION - 1 CABEZA) ---")
-    # Pasamos X_norm1 por el Bloque 3
-    y_att, Q, K, V, att_weights = attention_block(x_norm1)
-
-    print(f"Tensor Query (Q) [B, L, d_model]: {Q.shape}")
-    print(f"Tensor Key (K) [B, L, d_model]: {K.shape}")
-    print(f"Tensor Value (V) [B, L, d_model]: {V.shape}")
-    print(f"Matriz de Pesos de Atención (A) [B, L, L]: {att_weights.shape}")
-    print(f"Tensor Final de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
-
-    future_sum = att_weights[0].triu(diagonal=1).sum().item()
-    print(f"Suma de pesos asignados a posiciones futuras (debe ser 0.0): {future_sum:.4f}")
-    print("✅ ¡Bloque 3 de Causal Self-Attention (1 Cabeza) implementado con éxito!\n")
-
-    print("--- 6. EJECUCIÓN BLOQUE 4 (PRIMERA CONEXIÓN RESIDUAL) ---")
-    # Primera suma residual: X_res1 = X + Y_att
-    x_res1 = x + y_att
-
-    print(f"Tensor de Entrada Original (X) [B, L, d_model]: {x.shape}")
-    print(f"Tensor Salida de Atención (Y_att) [B, L, d_model]: {y_att.shape}")
-    print(f"Tensor con Conexión Residual (X_res1 = X + Y_att) [B, L, d_model]: {x_res1.shape}")
-    print("✅ ¡Bloque 4 de Conexión Residual 1 implementado con éxito!\n")
-
-    print("--- 7. EJECUCIÓN BLOQUE 5 (LAYERNORM 2 + FEED-FORWARD / MLP) ---")
-    # Segunda LayerNorm sobre X_res1
-    x_norm2, mean2, var2 = layernorm2(x_res1)
-    print(f"Tensor Normalizado 2 (X_norm2) [B, L, d_model]: {x_norm2.shape}")
-
-    # Pasamos X_norm2 por la MLP
-    y_mlp, h_lin, h_act = mlp_block(x_norm2)
-
-    print(f"Tensor de Expansión Linear (H_lin) [B, L, 4 * d_model]: {h_lin.shape}")
-    print(f"Tensor tras Activación GELU (H_act) [B, L, 4 * d_model]: {h_act.shape}")
-    print(f"Tensor Salida MLP (Y_mlp) [B, L, d_model]: {y_mlp.shape}")
-    print("✅ ¡Bloque 5 de Perceptrón Multicapa (MLP) implementado con éxito!\n")
-
-    print("--- 8. EJECUCIÓN BLOQUE 6 (SEGUNDA CONEXIÓN RESIDUAL) ---")
-    # Segunda suma residual: X_res2 = X_res1 + Y_mlp
-    x_res2 = x_res1 + y_mlp
-
-    print(f"Tensor Entrada al Sub-bloque MLP (X_res1) [B, L, d_model]: {x_res1.shape}")
-    print(f"Tensor Salida del MLP (Y_mlp) [B, L, d_model]: {y_mlp.shape}")
-    print(f"Tensor Final del Bloque Transformer (X_res2 = X_res1 + Y_mlp) [B, L, d_model]: {x_res2.shape}")
-    print("✅ ¡Bloque Transformer completo (Atención + MLP + Residuales) ejecutado con éxito!")
 
 
 
