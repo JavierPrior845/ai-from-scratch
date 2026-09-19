@@ -63,52 +63,36 @@ Se aplica antes de cada sub-bloque para estabilizar el flujo de activaciones y g
 
 ---
 
-### Bloque 3: Mecanismo de Multi-Head Causal Self-Attention
+### Bloque 3: Mecanismo de Causal Self-Attention (1 Cabeza / Single-Head)
 
-Permite que los vectores de la secuencia interactúen entre sí y absorban contexto sin mirar tokens futuros.
+Permite que los vectores de la secuencia interactúen entre sí y absorban contexto sin mirar tokens futuros. En esta implementación simplificada de 1 cabeza (*Single-Head*), $d_k = d_{model} = 64$.
 
-* **Valores y Matrices involucrados:**
-* **Matrices de Proyección ($W_Q, W_K, W_V$):** Matrices de pesos de dimensiones $d_{model} \times d_{model}$ (divididas internamente en $h$ cabezas de dimensión $d_k = d_{model} / h$).
-
-
-* **Matriz de Proyección de Salida ($W_O$):** Matriz de pesos de dimensiones $d_{model} \times d_{model}$.
-
-
-* **Máscara Causal ($M$):** Matriz fija de $L \times L$ con valor $0$ en la diagonal y triángulo inferior, y $-\infty$ en el triángulo superior estricto.
-
-
-
-
-* **De dónde vienen:**
-* La entrada $X_{norm}$ proviene de la normalización de capa.
-
-
-* $W_Q, W_K, W_V, W_O$ son parámetros entrenables.
-
-
-
+* **Valores, Tensores y Matrices involucrados:**
+    * **Matrices de Proyección ($W_Q, W_K, W_V$):** Matrices de pesos de dimensiones $d_{model} \times d_{model}$ (`nn.Linear(d_model, d_model, bias=False)`).
+    * **Matriz de Proyección de Salida ($W_O$):** Matriz de pesos de dimensiones $d_{model} \times d_{model}$.
+    * **Máscara Causal ($M$ / `self.mask`):** Matriz fija de $L \times L$ (triángulo inferior `torch.tril`) guardada en el buffer. En las posiciones donde $j > i$ (futuro), la máscara asigna $-\infty$ antes de aplicar Softmax.
+    * **Tensores $Q, K, V$:** Tensores proyectados de dimensión $[B, L, d_{model}]$.
+    * **Matriz de Puntuaciones ($S$):** Tensor de dimensiones $[B, L, L]$ resultado del producto matricial escalado $\frac{Q K^T}{\sqrt{d_{model}}}$.
+    * **Matriz de Pesos de Atención ($A$):** Tensor de dimensiones $[B, L, L]$ resultado de aplicar Softmax por filas a $S_{masked}$.
+    * **Tensor de Salida de Atención ($Y_{att}$):** Tensor de dimensiones $[B, L, d_{model}]$ resultado de multiplicar los pesos $A$ por $V$ y aplicar la proyección de salida $W_O$.
 
 * **Operaciones y orden:**
-1. **Proyecciones Lineales:** Calcular $Q = X_{norm} W_Q$, $K = X_{norm} W_K$, $V = X_{norm} W_V$.
+    1. **Proyecciones Lineales:** $Q = X_{norm} W_Q$, $K = X_{norm} W_K$, $V = X_{norm} W_V \rightarrow [B, L, d_{model}]$.
+    2. **Producto Punto Escalado:** $S = \frac{Q K^T}{\sqrt{d_{model}}} \rightarrow [B, L, L]$.
+    3. **Enmascaramiento Causal (Masking):** $S_{masked} = \text{masked\_fill}(S, \text{mask} == 0, -\infty)$.
+    4. **Pesos de Atención (Softmax):** $A = \text{Softmax}(S_{masked}, \text{dim}=-1) \rightarrow [B, L, L]$. (Los $-\infty$ se convierten estrictamente en probabilidad $0.0$).
+    5. **Ponderación de Valores y Proyección Salida:** $Y_{att} = (A \cdot V) W_O \rightarrow [B, L, d_{model}]$.
 
+* **Intuición de las Matrices $Q, K, V$:**
+    * **Query ($Q = X_{norm} W_Q$):** Representa la "búsqueda" o "pregunta" que formula cada token para comprender su contexto (ej: *"¿dónde está el sujeto de este verbo?"*).
+    * **Key ($K = X_{norm} W_K$):** Representa la "etiqueta" o "descriptor" de lo que cada token ofrece a los demás (ej: *"soy un sustantivo masculino singular"*).
+    * **Value ($V = X_{norm} W_V$):** Representa el "contenido informativo real" que el token transmitirá para enriquecer la representación de otros tokens.
+    * **Producto $Q \cdot K^T$:** Mide el grado de afinidad o coincidencia entre la "pregunta" del token $i$ y la "etiqueta" del token $j$.
+    * **Ponderación $A \cdot V$:** Transfiere la información real de los valores $V$ ponderada por los pesos de atención $A$.
 
-2. **División en Cabezas (*Multi-Head Split*):** Reestructurar las dimensiones de $Q, K, V$ a la forma $(h, L, d_k)$.
-3. **Producto Punto Escalado:** Multiplicar Querys y Keys para medir afinidades: $S = \frac{Q K^T}{\sqrt{d_k}}$.
+* **Finalidad:** Cada token calcula la relevancia matemática que tienen los tokens anteriores (y él mismo) para enriquecer su representación semántica, garantizando la autoregresión al cancelar el flujo de información desde posiciones futuras.
 
-
-4. **Enmascaramiento Causal:** Aplicar la máscara sobre las puntuaciones: $S_{masked} = S + M$.
-
-
-5. **Cálculo de Pesos de Atención:** Normalizar con Softmax por fila: $A = \text{Softmax}(S_{masked})$.
-
-
-6. **Ponderación de Valores:** Multiplicar los pesos por los vectores Value: $\text{Head}_i = A \cdot V$.
-
-
-7. **Concatenación y Proyección Final:** Unir todas las cabezas de nuevo en $(L, d_{model})$ y multiplicar por la matriz de salida: $Y_{att} = \text{Concat}(\text{Head}_1, \dots, \text{Head}_h) W_O$.
-
-
-* **Finalidad:** $Q$ formula una "pregunta", $K$ describe de qué trata cada posición previa, el producto $Q K^T$ mide la relevancia mediante similitud, y $V$ aporta la información que se transfiere para enriquecer el vector del token.
+---
 
 
 
@@ -133,37 +117,37 @@ Permite que los vectores de la secuencia interactúen entre sí y absorban conte
 Procesa de forma aislada y en paralelo cada vector de token para transformar y recuperar información factual.
 
 * **Valores y Matrices involucrados:**
-* **Matriz de Proyección Aumentada ($W_{up}$):** Matriz de pesos de dimensiones $d_{model} \times d_{ff}$ (típicamente $d_{ff} = 4 \times d_{model}$).
+    * **Matriz de Proyección Aumentada ($W_{up}$):** Matriz de pesos de dimensiones $d_{model} \times d_{ff}$ (típicamente $d_{ff} = 4 \times d_{model}$).
 
 
-* **Vector de Sesgo ($b_{up}$):** Vector de dimensión $d_{ff}$.
+    * **Vector de Sesgo ($b_{up}$):** Vector de dimensión $d_{ff}$.
 
 
-* **Matriz de Proyección Reducida ($W_{down}$):** Matriz de pesos de dimensiones $d_{ff} \times d_{model}$.
+    * **Matriz de Proyección Reducida ($W_{down}$):** Matriz de pesos de dimensiones $d_{ff} \times d_{model}$.
 
 
-* **Vector de Sesgo ($b_{down}$):** Vector de dimensión $d_{model}$.
+    * **Vector de Sesgo ($b_{down}$):** Vector de dimensión $d_{model}$.
 
 
 
 
 * **De dónde vienen:**
-* La entrada es $X_{norm2} = \text{LayerNorm}(X_{res1})$.
+    * La entrada es $X_{norm2} = \text{LayerNorm}(X_{res1})$.
 
 
-* $W_{up}, b_{up}, W_{down}, b_{down}$ son parámetros entrenables.
+    * $W_{up}, b_{up}, W_{down}, b_{down}$ son parámetros entrenables.
 
 
 
 
 * **Operaciones y orden:**
-1. **Proyección Lineal de Expansión:** Multiplicar por la matriz aumentada y sumar el sesgo: $H_{lin} = X_{norm2} W_{up} + b_{up}$.
+    1. **Proyección Lineal de Expansión:** Multiplicar por la matriz aumentada y sumar el sesgo: $H_{lin} = X_{norm2} W_{up} + b_{up}$.
 
 
-2. **Activación No Lineal:** Aplicar término a término una función no lineal como ReLU ($\max(0, z)$) o GELU: $H_{act} = \text{GELU}(H_{lin})$.
+    2. **Activación No Lineal:** Aplicar término a término una función no lineal como ReLU ($\max(0, z)$) o GELU: $H_{act} = \text{GELU}(H_{lin})$.
 
 
-3. **Proyección Lineal de Reducción:** Proyectar de regreso a la dimensión original: $Y_{mlp} = H_{act} W_{down} + b_{down}$.
+    3. **Proyección Lineal de Reducción:** Proyectar de regreso a la dimensión original: $Y_{mlp} = H_{act} W_{down} + b_{down}$.
 
 
 
@@ -195,39 +179,32 @@ Procesa de forma aislada y en paralelo cada vector de token para transformar y r
 Proyecta la representación latente final al espacio de vocabulario para generar la predicción del siguiente token.
 
 * **Valores y Matrices involucrados:**
-* **Tensor Final ($X_{final}$):** Salida del bloque $N$ normalizada mediante una última LayerNorm ($L \times d_{model}$).
+    * **Tensor Final ($X_{final}$):** Salida del bloque $N$ normalizada mediante una última LayerNorm ($L \times d_{model}$).
 
 
-* **Matriz de Desencajamiento ($W_U$):** Matriz de pesos entrenables de dimensiones $d_{model} \times \vert{}V\vert{}$ (en muchas arquitecturas comparte pesos con $W_E^T$).
+    * **Matriz de Desencajamiento ($W_U$):** Matriz de pesos entrenables de dimensiones $d_{model} \times \vert{}V\vert{}$ (en muchas arquitecturas comparte pesos con $W_E^T$).
 
 
-* **Hiperparámetro de Temperatura ($T$):** Escalar positivo ($T > 0$) para controlar la entropía de la distribución.
+    * **Hiperparámetro de Temperatura ($T$):** Escalar positivo ($T > 0$) para controlar la entropía de la distribución.
 
 
 
 
 * **De dónde vienen:**
-* $X_{final}$ es el vector final que contiene el contexto procesado por toda la red.
-
-
-* $W_U$ son pesos aprendidos.
-
+    * $X_{final}$ es el vector final que contiene el contexto procesado por toda la red.
+    * $W_U$ son pesos aprendidos.
 
 
 
 * **Operaciones y orden:**
-1. **Selección del último vector:** Tomar la última posición $x_L \in \mathbb{R}^{d_{model}}$ correspondiente al último token procesado.
+    1. **Selección del último vector:** Tomar la última posición $x_L \in \mathbb{R}^{d_{model}}$ correspondiente al último token procesado.
 
 
-2. **Cálculo de Logits:** Multiplicar por la matriz de des-embedding: $Z = x_L W_U \in \mathbb{R}^{\vert{}V\vert{}}$.
+    2. **Cálculo de Logits:** Multiplicar por la matriz de des-embedding: $Z = x_L W_U \in \mathbb{R}^{\vert{}V\vert{}}$.
 
 
-3. **Escalado por Temperatura:** $Z_{scaled} = \frac{Z}{T}$.
+    3. **Escalado por Temperatura:** $Z_{scaled} = \frac{Z}{T}$.
 
-
-4. **Distribución de Probabilidad:** Aplicar Softmax para obtener probabilidades que sumen 1: $P(t_{L+1}) = \text{Softmax}(Z_{scaled})$.
-
-
-
+    4. **Distribución de Probabilidad:** Aplicar Softmax para obtener probabilidades que sumen 1: $P(t_{L+1}) = \text{Softmax}(Z_{scaled})$.
 
 * **Finalidad:** Evaluar la correlación del vector de contexto enriquecido contra todas las palabras del vocabulario y obtener una distribución categórica para muestrear el siguiente token autoregresivo.
