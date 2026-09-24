@@ -1,6 +1,7 @@
 import os
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 # ==============================================================================
 # BLOQUE 1: ENTRADA, TOKENIZACIÓN Y EMBEDDINGS (TRANSFORMER DECODER-ONLY)
@@ -42,12 +43,32 @@ def decode(l: list[int]) -> str:
     return "".join([id_to_char[i] for i in l])
 
 
+# División de los datos en Entrenamiento (90%) y Validación (10%)
+data_tensor = torch.tensor(encode(text), dtype=torch.long)
+n_train = int(0.9 * len(data_tensor))
+train_data = data_tensor[:n_train]
+val_data = data_tensor[n_train:]
+
+
+def get_batch(split: str, batch_size: int, max_len: int, device: str = "cpu"):
+    """Generador de Lotes (x, y):
+    - x: Fragmentos de entrada de longitud L [B, L]
+    - y: Mismos fragmentos desplazados 1 carácter a la derecha [B, L] (targets)
+    """
+    data = train_data if split == "train" else val_data
+    ix = torch.randint(len(data) - max_len, (batch_size,))
+    x = torch.stack([data[i : i + max_len] for i in ix])
+    y = torch.stack([data[i + 1 : i + max_len + 1] for i in ix])
+    return x.to(device), y.to(device)
+
+
 # Ejemplo de tokenización sobre una frase de El Quijote
 sample_text = "En un lugar de la Mancha"
 sample_ids = encode(sample_text)
 print(f"\nTexto de muestra: '{sample_text}'")
 print(f"IDs tokenizados (T): {sample_ids}")
 print(f"Texto decodificado: '{decode(sample_ids)}'\n")
+
 
 # ------------------------------------------------------------------------------
 # 2. Definición de Hiperparámetros de la Arquitectura
@@ -321,12 +342,14 @@ class TransformerLM(nn.Module):
         # Bloque 7: Cabeza de lenguaje (LM Head W_U) -> Proyecta d_model a vocab_size
         self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
 
-    def forward(self, idx: torch.Tensor):
+    def forward(self, idx: torch.Tensor, targets: torch.Tensor = None):
         """Args:
             idx: Tensor de IDs de entrada (B, L)
+            targets: Tensor de IDs objetivo desplazados (B, L)
 
         Returns:
             logits: Tensor de predicciones sin normalizar (B, L, vocab_size)
+            loss: Pérdida Cross-Entropy (si se proporcionan targets)
         """
         B, L = idx.shape
 
@@ -346,18 +369,52 @@ class TransformerLM(nn.Module):
         # 4. Bloque 7: Proyección final a Logits del Vocabulario (W_U)
         logits = self.lm_head(x_final)  # (B, L, vocab_size)
 
-        return logits
+        if targets is None:
+            loss = None
+        else:
+            B, L, C = logits.shape
+            logits_flat = logits.view(B * L, C)
+            targets_flat = targets.view(B * L)
+            loss = F.cross_entropy(logits_flat, targets_flat)
+
+        return logits, loss
+
+    def generate(self, idx: torch.Tensor, max_new_tokens: int):
+        """Generación de texto autorregresiva token a token:
+        - idx: Tensor inicial de prompt de forma (B, T)
+        - max_new_tokens: Número de caracteres adicionales a generar
+        """
+        max_len = self.position_embedding.num_embeddings
+        for _ in range(max_new_tokens):
+            # Recortar el contexto al tamaño máximo permitido max_len
+            idx_cond = idx[:, -max_len:]
+            # Pase hacia adelante para obtener logits
+            logits, _ = self(idx_cond)
+            # Tomar los logits de la última posición predicha
+            logits = logits[:, -1, :]
+            # Convertir a probabilidades con Softmax
+            probs = F.softmax(logits, dim=-1)
+            # Muestrear el siguiente token probabilísticamente
+            idx_next = torch.multinomial(probs, num_samples=1)
+            # Añadir el nuevo token generado al final de la secuencia
+            idx = torch.cat((idx, idx_next), dim=1)
+        return idx
+
 
 
 # ------------------------------------------------------------------------------
-# 9. Demostración y Verificación del Modelo Completo
+# 9. Demostración, Entrenamiento y Generación de Texto Autorregresiva
 # ------------------------------------------------------------------------------
 if __name__ == "__main__":
-    # Hiperparámetros
+    # Hiperparámetros del Entrenamiento
     num_layers = 4
+    batch_size = 32
+    max_len = 32
+    max_steps = 1000
+    learning_rate = 1e-3
+    eval_interval = 200
 
-    print("--- 3. EJECUCIÓN DEL MODELO TRANSFORMER COMPLETO (N = 4 CAPAS) ---")
-    # Instanciamos el modelo Transformer de 4 capas
+    print("--- 3. VERIFICACIÓN Y ENTRENAMIENTO DEL MODELO TRANSFORMER ---")
     model = TransformerLM(
         vocab_size=vocab_size,
         d_model=d_model,
@@ -365,24 +422,69 @@ if __name__ == "__main__":
         num_layers=num_layers,
     )
 
-    # Lote de ejemplo (Batch)
-    raw_seq1 = text[:max_len]
-    raw_seq2 = text[100 : 100 + max_len]
-    batch_ids = torch.tensor([encode(raw_seq1), encode(raw_seq2)], dtype=torch.long)
+    # 1. Probar un lote con get_batch y calcular el Loss inicial
+    xb, yb = get_batch("train", batch_size=batch_size, max_len=max_len)
+    logits, loss = model(xb, yb)
 
-    print(f"Tensor de entrada (idx) [B, L]: {batch_ids.shape}")
+    print(f"Tensor de entrada (x) [B, L]: {xb.shape}")
+    print(f"Tensor objetivo (y) [B, L]: {yb.shape}")
+    print(f"Tensor de Logits [B, L, vocab_size]: {logits.shape}")
+    print(f"Pérdida Inicial (Cross-Entropy Loss): {loss.item():.4f}\n")
 
-    # Pasamos el batch por el modelo completo de N capas
-    logits = model(batch_ids)
+    # 2. Generar texto SIN entrenar (Pesos Aleatorios)
+    prompt_str = "En un lugar de la "
+    context_ids = torch.tensor([encode(prompt_str)], dtype=torch.long)
 
-    print(f"Número de capas apiladas (N): {len(model.blocks)}")
-    print(f"Tensor de Logits de salida (Bloque 7) [B, L, vocab_size]: {logits.shape}")
+    print(f"--- 4. MUESTRA DE GENERACIÓN SIN ENTRENAR ---")
+    print(f"Prompt Semilla: '{prompt_str}'")
+    gen_untrained = model.generate(context_ids, max_new_tokens=100)
+    print(f"Texto Generado (Aleatorio):\n{decode(gen_untrained[0].tolist())}\n")
 
-    # Calculamos las probabilidades con Softmax sobre la última dimensión (vocab_size)
-    probs = torch.softmax(logits, dim=-1)
-    print(f"Tensor de Probabilidades (Softmax) [B, L, vocab_size]: {probs.shape}")
+    # 3. Bucle de Entrenamiento con Optimizador AdamW
+    print(f"--- 5. ENTRENANDO EL MODELO ({max_steps} PASOS CON ADAMW) ---")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
 
-    print("\n✅ ¡Modelo Transformer Completo (Decoder-Only) de 4 capas y Bloque 7 (LM Head) verificado con éxito!")
+    @torch.no_grad()
+    def estimate_loss():
+        out = {}
+        model.eval()
+        for split in ["train", "val"]:
+            losses = torch.zeros(50)
+            for k in range(50):
+                X, Y = get_batch(split, batch_size=batch_size, max_len=max_len)
+                _, l = model(X, Y)
+                losses[k] = l.item()
+            out[split] = losses.mean()
+        model.train()
+        return out
+
+    for step in range(1, max_steps + 1):
+        # Muestrear un lote de entrenamiento
+        xb, yb = get_batch("train", batch_size=batch_size, max_len=max_len)
+
+        # Pase hacia adelante y cálculo de loss
+        logits, loss = model(xb, yb)
+
+        # Pase hacia atrás (Backpropagation) y actualización de pesos
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+
+        # Evaluación periódica
+        if step % eval_interval == 0 or step == max_steps:
+            losses = estimate_loss()
+            print(
+                f"Paso {step:4d}/{max_steps} | Train Loss: {losses['train']:.4f} | Val Loss: {losses['val']:.4f}"
+            )
+
+    print("\n✅ ¡Entrenamiento del Transformer completado con éxito!\n")
+
+    # 4. Generar texto DESPUÉS de Entrenar
+    print(f"--- 6. MUESTRA DE GENERACIÓN DESPUÉS DEL ENTRENAMIENTO ---")
+    print(f"Prompt Semilla: '{prompt_str}'")
+    gen_trained = model.generate(context_ids, max_new_tokens=200)
+    print(f"Texto Generado por el Modelo:\n{decode(gen_trained[0].tolist())}")
+
 
 
 
