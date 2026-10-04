@@ -34,16 +34,13 @@ This repository is organized as an evolving monorepo where each subdirectory con
 ```
 .
 ├── 01_transformer_llm/             # Module 01: Autoregressive GPT Transformer Architecture
-│   ├── src/
-│   │   ├── tokenizer.py           # Custom Tokenizer (Char-level & BPE Subwords)
-│   │   ├── embeddings.py          # Word Embeddings & Positional Encodings
-│   │   ├── attention.py           # Causal Multi-Head Self-Attention
-│   │   ├── layers.py              # LayerNorm & Feed-Forward MLP
-│   │   ├── block.py               # Residual Transformer Block
-│   │   └── model.py               # GPT Model & Unembedding Projection
-│   ├── train.py                   # PyTorch Training Loop (AdamW, CrossEntropy)
-│   ├── sample.py                  # Text Generation with Temperature Sampling
-│   └── README.md                  # Module-specific documentation
+│   ├── data/
+│   ├── docs.md                    # Detailed mathematical and architectural notes
+│   └── main.py                    # Complete GPT implementation & training
+│
+├── 02_rag_from_scratch/            # Module 02: Retrieval-Augmented Generation from Scratch
+│   ├── docs.md                    # RAG theory, chunking, embeddings & vector search math
+│   └── (code implementation)      # Pure PyTorch vector store & pipeline
 │
 └── README.md                       # Main Repository Overview (This file)
 ```
@@ -64,6 +61,19 @@ The first module focuses on building a complete **Decoder-Only Autoregressive Tr
   - Multi-head feature splitting and parallelization.
 - **Transformer Blocks:** Residual skip connections, Pre-Layer Normalization (*Pre-LN*), and Feed-Forward Networks (MLP).
 - **Sampling Pipeline:** Unembedding projection ($W_U$) de-mapping to vocabulary logits, Softmax normalization, and temperature-controlled ($T$) sampling.
+
+---
+
+## 🔎 Module 02: RAG from Scratch (`02_rag_from_scratch`)
+
+The second module implements an end-to-end **Retrieval-Augmented Generation (RAG)** pipeline from first principles without external wrapper frameworks (*LangChain, LlamaIndex, ChromaDB*).
+
+### Key Components:
+- **Chunking Engine:** Text segmentation by paragraphs and sliding windows with token/character overlap.
+- **Embedding Generation:** Vector dense representations in $\mathbb{R}^d$ and $L_2$ normalization.
+- **In-Memory Vector Store:** Pure PyTorch tensor matrix ($N \times d$) storing embeddings and metadata.
+- **Vectorized Search:** High-performance Cosine Similarity and Dot-Product ranking via matrix multiplication $\mathbf{s} = \mathbf{q} \cdot M_{docs}^T$ with `torch.topk`.
+- **Augmented Prompt Engineering:** Context-injected generation prompt creation.
 
 ---
 
