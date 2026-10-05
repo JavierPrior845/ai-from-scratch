@@ -57,10 +57,52 @@ Dividir un texto largo en unidades semánticas procesables.
 
 Convertir texto crudo a representaciones continuas densas donde la cercanía vectorial refleje cercanía de significado.
 
-* **Entrada:** Cadena de texto de un chunk o query.
-* **Salida:** Vector denso $\mathbf{v} \in \mathbb{R}^d$ (donde $d$ es la dimensión del embedding, ej. $d=64, 384$ o $768$).
-* **Propiedad matemática:**
-  Textos con significado similar deben proyectarse en direcciones vectoriales muy cercanas en el hiperespacio $\mathbb{R}^d$.
+* **Valores, Tensores y Dimensiones involucrados:**
+  * **Texto de entrada ($s$):** Cadena de texto de un chunk o query.
+  * **Tensor de IDs de Tokens ($T$):** Tensor discreto de dimensión $[B, L]$ (con $B$ tamaño de lote y $L$ longitud de secuencia tokenizada).
+  * **Máscara de Atención ($\text{Mask}$):** Tensor binario de dimensión $[B, L]$ donde $1$ indica token válido y $0$ indica relleno (*padding*).
+  * **Matriz de Estados Ocultos del Encoder ($\mathbf{H}$):** Salida densa de dimensión $[B, L, d]$ que contiene las representaciones contextualizadas de cada token.
+  * **Vector Acumulado de Secuencia ($\mathbf{s}_{\text{sum}}$):** Tensor condensado de dimensión $[B, d]$.
+  * **Vector de Longitudes Efectivas ($\mathbf{len}_{\text{eff}}$):** Tensor de escala de dimensión $[B, 1]$ con la suma de tokens reales por secuencia.
+  * **Vector de Chunk / Query sin normalizar ($\mathbf{v}_{\text{raw}}$):** Tensor $[B, d]$.
+  * **Vector Normalizado ($\hat{\mathbf{v}}$):** Vector unitario en $\mathbb{R}^d$ tal que $\|\hat{\mathbf{v}}\|_2 = 1$.
+
+* **De dónde vienen y cómo funcionan:**
+  * **Tokenización y Padding:** El texto se separa en tokens asignando IDs numéricos. Para procesar lotes uniformes, las secuencias más cortas se rellenan con un token de padding (`<pad>`), generando una máscara asociada.
+  * **Encoder Bidireccional:** A diferencia de un LLM autoregresivo (*causal decoder*), un encoder de embeddings procesa la secuencia en ambas direcciones simultáneamente. Cada token interactúa con los anteriores y posteriores.
+  * **Mean-Pooling con Máscara:** Los encoders modernos obtienen la mejor representación semántica de una frase promediando las activaciones de todos sus tokens reales. Ignorar la máscara contaminaría el vector con la señal espuria del token `<pad>`.
+  * **Normalización $L_2$:** Proyecta el vector sobre la hiperesfera unitaria $\mathbb{S}^{d-1}$. Esta propiedad matemática es crucial: cuando dos vectores son unitarios, su **similitud coseno se reduce idénticamente a un producto escalar directo**:
+    $$\text{sim}(\hat{\mathbf{u}}, \hat{\mathbf{v}}) = \hat{\mathbf{u}} \cdot \hat{\mathbf{v}}^T$$
+
+* **Operaciones matemáticas paso a paso:**
+  1. **Codificación de tokens:** 
+     $$T, \text{Mask} = \text{Tokenizer}(s)$$
+  2. **Extracción de estados contextuales:**
+     $$\mathbf{H} = \text{Encoder}(T) \quad \in \mathbb{R}^{B \times L \times d}$$
+  3. **Expansión de máscara y suma ponderada:**
+     Expandir la máscara a $\text{Mask}_{\text{exp}} \in \mathbb{R}^{B \times L \times d}$ y multiplicar elemento a elemento:
+     $$\mathbf{s}_{\text{sum}} = \sum_{j=1}^{L} \left( \mathbf{H}_{:, j, :} \odot \text{Mask}_{\text{exp}, :, j, :} \right) \quad \in \mathbb{R}^{B \times d}$$
+  4. **Promedio efectivo (Mean-Pooling):**
+     $$\mathbf{v}_{\text{raw}} = \frac{\mathbf{s}_{\text{sum}}}{\text{clamp}\left(\sum_{j=1}^{L} \text{Mask}_{:, j}, \min=\epsilon\right)}$$
+  5. **Normalización Euclidiana ($L_2$ Norm):**
+     $$\hat{\mathbf{v}} = \frac{\mathbf{v}_{\text{raw}}}{\|\mathbf{v}_{\text{raw}}\|_2 + \epsilon} = \frac{\mathbf{v}_{\text{raw}}}{\sqrt{\sum_{k=1}^d (\mathbf{v}_{\text{raw}})_k^2} + \epsilon}$$
+
+* **Finalidad:**
+  Proyectar chunks heterogéneos y queries a un espacio vectorial continuo compartido de dimensión fija $d$, preservando relaciones semánticas donde la distancia angular refleje equivalencia temática.
+
+* **Conexión y Contraste con el Módulo 01 (`01_transformer_llm`):**
+  * **Máscara Causal vs. Máscara de Padding:**
+    * En el Módulo 01 usábamos una **máscara triangular causal** para impedir que un token viera los tokens futuros (generación autoregresiva).
+    * En el Bloque 2 de RAG el encoder es **bidireccional** (todos los tokens se ven entre sí). La máscara aquí es **exclusivamente de padding** (`1.0` para palabras reales, `0.0` para relleno), necesaria para que las secuencias cortas de un lote no alteren el promedio al rellenarse con ceros.
+  * **Predicción Autoregresiva vs. Mean-Pooling:**
+    * En el LLM (Módulo 01) tomábamos el último vector $x_L$ y lo proyectábamos al vocabulario ($W_U$) para responder: *"¿qué palabra viene a continuación?"*.
+    * En el modelo de embeddings de RAG no queremos predecir la siguiente palabra, sino condensar la información completa del chunk o query: calculamos el **Mean-Pooling** (vector promedio de todas las palabras) para responder: *"¿qué vector representa globalmente a esta frase?"*.
+  * **Diagrama Comparativo de Flujos:**
+    * **Módulo 01 (Generador LLM):**
+      $$\text{Tokens} \longrightarrow \text{Decoder Causal} \longrightarrow x_L [d] \xrightarrow{\times W_U} \text{Logits} [|V|] \longrightarrow \text{Siguiente Token}$$
+    * **Módulo 02 (Embeddings RAG):**
+      $$\text{Texto} \longrightarrow \text{Encoder Bidireccional} \longrightarrow \mathbf{H} [L, d] \xrightarrow{\text{Mean-Pooling}} \mathbf{v}_{\text{raw}} [d] \xrightarrow{\text{Norm } L_2} \hat{\mathbf{v}} [d]$$
+    Este vector unitario $\hat{\mathbf{v}}$ es el que se almacena en el Vector Store (Bloque 3) y se compara con la consulta (Bloque 4) para seleccionar los chunks que se inyectarán en el prompt del LLM.
 
 ---
 
