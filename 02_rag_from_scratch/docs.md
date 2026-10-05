@@ -108,36 +108,51 @@ Convertir texto crudo a representaciones continuas densas donde la cercanía vec
 
 ### Bloque 3: Base de Datos Vectorial en Memoria (Vector Store)
 
-Almacenamiento e indexación de los vectores resultantes.
+Almacenamiento e indexación tensorial de vectores y metadatos asociados.
 
-* **Estructura de Tensores:**
-  * **Matriz de Corpus ($M_{docs}$):** Tensor de tamaño $[N, d]$, donde $N$ es el total de chunks y $d$ la dimensión del embedding.
-  * **Metadatos:** Lista de diccionarios que asocia cada índice $i \in [0, N-1]$ con el texto original del chunk, offset de posición o identificador de documento.
+* **Valores, Tensores y Dimensiones involucrados:**
+  * **Matriz de Corpus ($M_{docs}$):** Tensor 2D continuo de dimensión $[N, d]$ donde cada fila $i$ es el vector normalizado $\hat{\mathbf{v}}_i$ del chunk $i$.
+  * **Diccionario de Metadatos ($\mathcal{M}$):** Lista de $N$ diccionarios. La posición $i$ almacena `{chunk_id, text, start_idx, end_idx, doc_id}`.
+  * **Vector Query ($\mathbf{q}$):** Tensor denso $1 \times d$ o $B_q \times d$.
 
 * **Métricas de Distancia y Similitud:**
   1. **Similitud Coseno (Cosine Similarity):**
-     $$\text{sim}(\mathbf{u}, \mathbf{v}) = \frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|_2 \, \|\mathbf{v}\|_2} = \frac{\sum_{i=1}^d u_i v_i}{\sqrt{\sum_{i=1}^d u_i^2} \sqrt{\sum_{i=1}^d v_i^2}}$$
-     * Rango: $[-1, 1]$ (normalmente $[0, 1]$ para vectores no negativos).
-     * Mide el ángulo entre vectores, insensible a la magnitud/longitud.
-     * **Truco de optimización:** Si los vectores están normalizados en norma $L_2$ ($\|\mathbf{v}\|_2 = 1$), la similitud coseno se reduce a un simple **producto escalar**:
-       $$\text{sim}(\mathbf{u}, \mathbf{v}) = \mathbf{u} \cdot \mathbf{v}^T$$
+     $$\text{sim}(\mathbf{u}, \mathbf{v}) = \frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|_2 \, \|\mathbf{v}\|_2}$$
+     * **Truco de optimización tensorial:** Con vectores normalizados en norma $L_2$ ($\|\mathbf{u}\|_2 = 1, \|\mathbf{v}\|_2 = 1$), la similitud se simplifica a la multiplicación de matrices:
+       $$\mathbf{s}_{\text{cos}} = \mathbf{q} \cdot M_{docs}^T \quad \in \mathbb{R}^{1 \times N}$$
   2. **Distancia Euclidiana ($L_2$ Distance):**
-     $$d_{L_2}(\mathbf{u}, \mathbf{v}) = \sqrt{\sum_{i=1}^d (u_i - v_i)^2}$$
+     $$d_{L_2}(\mathbf{u}, \mathbf{v}) = \sqrt{\sum_{k=1}^d (u_k - v_k)^2}$$
+     * Relación matemática directa para vectores unitarios:
+       $$d_{L_2}^2 = \|\mathbf{u} - \mathbf{v}\|_2^2 = \|\mathbf{u}\|_2^2 + \|\mathbf{v}\|_2^2 - 2(\mathbf{u} \cdot \mathbf{v}) = 2 - 2\,\text{sim}_{\text{cos}}(\mathbf{u}, \mathbf{v})$$
+       Por tanto, maximizar similitud coseno es estrictamente equivalente a minimizar distancia euclidiana al cuadrado.
+
+* **Operaciones de la Clase `InMemoryVectorStore`:**
+  * `add(embeddings: torch.Tensor, metadatas: List[Dict])`: Concatena o inicializa $M_{docs}$ a lo largo de la dimensión $0$ y extiende la lista de metadatos.
+  * `size()`: Retorna el número de documentos indexados $N$.
 
 ---
 
 ### Bloque 4: Recuperación Top-$K$ (Retrieval)
 
-Dada una consulta de usuario $q$:
+Dada una consulta de usuario $q$, localiza de forma vectorizada los $K$ fragmentos con mayor relevancia semántica.
 
-* **Operaciones matriciales:**
-  1. Calcular el embedding de la query: $\mathbf{q} \in \mathbb{R}^{1 \times d}$.
-  2. Normalizar $\mathbf{q}$ y $M_{docs}$ ($L_2$ norm).
-  3. Multiplicación de matrices para obtener todos los scores simultáneamente:
-     $$\mathbf{s} = \mathbf{q} \cdot M_{docs}^T \quad \implies \quad \mathbf{s} \in \mathbb{R}^{1 \times N}$$
-  4. Extraer los $K$ valores más altos y sus índices:
-     $$\text{Top-}K(\mathbf{s}) \rightarrow \{(idx_1, score_1), (idx_2, score_2), \dots, (idx_K, score_K)\}$$
-  5. Mapear los índices a los textos de los chunks originales.
+* **Valores y Tensores involucrados:**
+  * **Vector Query normalizado ($\hat{\mathbf{q}}$):** Tensor $[1, d]$ con $\|\hat{\mathbf{q}}\|_2 = 1$.
+  * **Tensor de Puntuaciones ($\mathbf{s}$):** Vector $[1, N]$ con los scores de afinidad contra cada documento.
+  * **Hiperparámetro $K$:** Entero positivo ($K \le N$) que determina la cantidad de chunks a recuperar.
+  * **Valores e Índices Top-$K$:**
+    * $\mathbf{v}_{\text{topk}} \in \mathbb{R}^K$: Puntuaciones ordenadas de mayor a menor.
+    * $\mathbf{idx}_{\text{topk}} \in \mathbb{Z}^K$: Índices de fila correspondientes en $M_{docs}$ y $\mathcal{M}$.
+
+* **Operaciones matriciales paso a paso:**
+  1. **Inferencia de Query:** Obtener $\hat{\mathbf{q}} = \text{EmbeddingModel}(q)$.
+  2. **Score simultáneo (Dot-product vectorizado):**
+     $$\mathbf{s} = \hat{\mathbf{q}} \cdot M_{docs}^T \quad \implies \quad \mathbf{s} \in \mathbb{R}^{1 \times N}$$
+  3. **Extracción Top-$K$ con `torch.topk`:**
+     $$\text{scores}, \text{indices} = \text{torch.topk}(\mathbf{s}, k=K, largest=True, sorted=True)$$
+  4. **Enriquecimiento con Metadatos:**
+     Mapear cada índice $idx_j$ a su registro de metadatos original:
+     $$\mathcal{R}_j = \{\text{score}: \text{scores}_j, \text{metadata}: \mathcal{M}[idx_j]\} \quad \forall j \in \{1, \dots, K\}$$
 
 ---
 

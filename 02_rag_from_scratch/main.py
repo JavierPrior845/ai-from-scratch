@@ -270,7 +270,7 @@ class SemanticEmbeddingModel(nn.Module):
 
 
 def compute_cosine_similarity(u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Calcula la similitud coseno entre dos conjuntos de vectores.
+    """Calcula la similitud coseno entre dos conjuntos de vectores normalizados.
     
     Si ambos tensores están normalizados en norma L2, la similitud es
     simplemente la multiplicación matricial (producto escalar):
@@ -280,7 +280,132 @@ def compute_cosine_similarity(u: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
 
 
 # ==============================================================================
-# PRUEBAS Y DEMOSTRACIÓN (BLOQUES 1 Y 2)
+# BLOQUE 3: BASE DE DATOS VECTORIAL EN MEMORIA (IN-MEMORY VECTOR STORE)
+# ==============================================================================
+# Basado en docs.md (Bloque 3).
+#
+# Almacena una matriz continua M_docs de dimensiones [N, d] y una lista de
+# metadatos paralela de tamaño N. Permite indexar, añadir y persistir en RAM.
+
+class InMemoryVectorStore:
+    """Base de datos vectorial en memoria respaldada por tensores PyTorch."""
+
+    def __init__(self, d_model: int):
+        self.d_model = d_model
+        # Matriz M_docs [N, d]
+        self.vectors: torch.Tensor = torch.empty((0, d_model), dtype=torch.float32)
+        # Metadatos paralelos correspondientes a cada fila i
+        self.metadata: List[Dict[str, Any]] = []
+
+    def add(self, embeddings: torch.Tensor, metadatas: List[Dict[str, Any]]) -> None:
+        """Añade un lote de embeddings [B, d] y sus metadatos asociados a M_docs.
+        
+        Args:
+            embeddings: Tensor [B, d_model] de vectores unitarios (norma L2 = 1.0).
+            metadatas: Lista de diccionarios con metadatos de los chunks.
+        """
+        if embeddings.shape[1] != self.d_model:
+            raise ValueError(f"Dimensión esperada {self.d_model}, recibida {embeddings.shape[1]}")
+        if len(embeddings) != len(metadatas):
+            raise ValueError("La cantidad de embeddings debe coincidir con la de metadatos.")
+
+        # Asegurar que los vectores estén en CPU para almacenamiento continuo
+        cpu_embeddings = embeddings.detach().cpu()
+        
+        if self.vectors.shape[0] == 0:
+            self.vectors = cpu_embeddings
+        else:
+            # Concatenación a lo largo de la dimensión de documentos (dim=0)
+            self.vectors = torch.cat([self.vectors, cpu_embeddings], dim=0)
+
+        self.metadata.extend(metadatas)
+
+    def __len__(self) -> int:
+        return self.vectors.shape[0]
+
+
+# ==============================================================================
+# BLOQUE 4: RECUPERACIÓN TOP-K (RETRIEVAL)
+# ==============================================================================
+# Basado en docs.md (Bloque 4).
+#
+# Calcula de forma vectorizada las puntuaciones de afinidad s in R^[1, N]
+# entre la query y el corpus mediante producto escalar matricial, y extrae
+# los K documentos más relevantes con torch.topk().
+
+class TopKRetriever:
+    """Motor de búsqueda y recuperación semántica sobre un InMemoryVectorStore."""
+
+    def __init__(
+        self,
+        vector_store: InMemoryVectorStore,
+        tokenizer: SimpleTokenizer,
+        embedding_model: SemanticEmbeddingModel,
+    ):
+        self.vector_store = vector_store
+        self.tokenizer = tokenizer
+        self.embedding_model = embedding_model
+
+    def retrieve(
+        self,
+        query: str,
+        k: int = 2,
+        metric: str = "cosine",
+    ) -> List[Dict[str, Any]]:
+        """Recupera los K chunks más relevantes para una consulta de texto.
+        
+        Args:
+            query: Pregunta o texto del usuario.
+            k: Número de fragmentos a recuperar (Top-K).
+            metric: Métrica de similitud ('cosine' o 'l2').
+            
+        Returns:
+            Lista de diccionarios con el rank, score y metadatos de los chunks recuperados.
+        """
+        if len(self.vector_store) == 0:
+            return []
+
+        k = min(k, len(self.vector_store))
+
+        # 1. Inferencia del embedding de la query: q_hat in R^[1, d] (L2 norm = 1.0)
+        q_ids, q_mask = self.tokenizer.encode([query])
+        with torch.no_grad():
+            q_emb = self.embedding_model(q_ids, q_mask).cpu()  # [1, d]
+
+        m_docs = self.vector_store.vectors  # [N, d]
+
+        # 2. Operación matricial de similitud según la métrica elegida
+        if metric == "cosine":
+            # s = q · M_docs^T  --> [1, N]
+            scores = torch.matmul(q_emb, m_docs.T).squeeze(0)  # [N]
+            # Mayor score de coseno = mayor relevancia (largest=True)
+            top_values, top_indices = torch.topk(scores, k=k, largest=True, sorted=True)
+        elif metric == "l2":
+            # Distancia Euclidiana: d = sqrt(sum((q - v)^2))
+            # Gracias a broadcasting: (q_emb - m_docs) es [N, d]
+            diff = m_docs - q_emb  # [N, d]
+            distances = torch.norm(diff, p=2, dim=-1)  # [N]
+            # Menor distancia euclidiana = mayor relevancia (largest=False)
+            top_values, top_indices = torch.topk(distances, k=k, largest=False, sorted=True)
+        else:
+            raise ValueError(f"Métrica desconocida: {metric}. Usa 'cosine' o 'l2'.")
+
+        # 3. Enriquecer con los metadatos correspondientes
+        results = []
+        for rank, (score_val, idx) in enumerate(zip(top_values.tolist(), top_indices.tolist()), start=1):
+            idx_int = int(idx)
+            results.append({
+                "rank": rank,
+                "score": score_val,
+                "metric": metric,
+                "metadata": self.vector_store.metadata[idx_int],
+            })
+
+        return results
+
+
+# ==============================================================================
+# PRUEBAS Y DEMOSTRACIÓN INTEGRADA (BLOQUES 1, 2, 3 Y 4)
 # ==============================================================================
 if __name__ == "__main__":
     sample_text = (
@@ -291,9 +416,9 @@ if __name__ == "__main__":
         "El chunking semántico por párrafos respeta la estructura natural del documento antes de considerar el tamaño."
     )
 
-    print("=" * 70)
+    print("=" * 75)
     print("DEMO BLOQUE 1: ESTRATEGIAS DE CHUNKING")
-    print("=" * 70)
+    print("=" * 75)
     
     print("\n--- 1. Ventana Deslizante (chunk_size=120, overlap=30) ---")
     window_chunks = sliding_window_chunking(sample_text, chunk_size=120, overlap=30)
@@ -305,27 +430,23 @@ if __name__ == "__main__":
     for c in para_chunks:
         print(f"[{c['chunk_id']}] -> {repr(c['text'])}")
 
-    print("\n" + "=" * 70)
+    print("\n" + "=" * 75)
     print("DEMO BLOQUE 2: GENERACIÓN DE EMBEDDINGS Y NORMALIZACIÓN L2")
-    print("=" * 70)
+    print("=" * 75)
 
-    # 1. Extraer textos de los chunks generados en el Bloque 1
-    corpus_chunks = [c["text"] for c in para_chunks]
+    corpus_texts = [c["text"] for c in para_chunks]
     
-    # 2. Inicializar y construir vocabulario con el corpus
     tokenizer = SimpleTokenizer()
-    tokenizer.build_vocab(corpus_chunks)
+    tokenizer.build_vocab(corpus_texts)
     
-    # Añadir queries de prueba al vocabulario para asegurar tokenización completa
     test_queries = [
         "El primer paso del pipeline es el chunking",
         "Generación de lenguaje y búsqueda de información",
     ]
     tokenizer.build_vocab(test_queries)
     
-    print(f"\nTamaño del vocabulario construido: {tokenizer.vocab_size} tokens")
+    print(f"Tamaño del vocabulario: {tokenizer.vocab_size} tokens")
 
-    # 3. Instanciar el modelo de embeddings
     d_model = 64
     embedding_model = SemanticEmbeddingModel(
         vocab_size=tokenizer.vocab_size,
@@ -334,26 +455,44 @@ if __name__ == "__main__":
     )
     embedding_model.eval()
 
-    # 4. Tokenizar corpus de chunks y obtener embeddings
-    chunk_ids, chunk_mask = tokenizer.encode(corpus_chunks)
+    chunk_ids, chunk_mask = tokenizer.encode(corpus_texts)
     with torch.no_grad():
         doc_embeddings = embedding_model(chunk_ids, chunk_mask)
 
-    print(f"Dimensión del tensor de Documentos (M_docs): {list(doc_embeddings.shape)} [N, d]")
+    print(f"Dimensión del tensor M_docs: {list(doc_embeddings.shape)} [N, d]")
+    print(f"Norma L2 de cada embedding: {torch.norm(doc_embeddings, p=2, dim=-1).tolist()}")
 
-    # 5. Comprobar que los vectores están perfectamente normalizados (Norma L2 = 1.0)
-    norms = torch.norm(doc_embeddings, p=2, dim=-1)
-    print(f"Norma L2 de cada embedding (debe ser 1.0): {norms.tolist()}")
+    print("\n" + "=" * 75)
+    print("DEMO BLOQUE 3: INDEXACIÓN EN IN-MEMORY VECTOR STORE")
+    print("=" * 75)
 
-    # 6. Codificar queries y calcular similitud directa mediante producto punto
-    query_ids, query_mask = tokenizer.encode(test_queries)
-    with torch.no_grad():
-        query_embeddings = embedding_model(query_ids, query_mask)
+    vector_store = InMemoryVectorStore(d_model=d_model)
+    vector_store.add(doc_embeddings, para_chunks)
+    print(f"Documentos indexados en VectorStore: {len(vector_store)}")
+    print(f"Dimensiones de la matriz interna de vectores: {list(vector_store.vectors.shape)}")
 
-    similarity_matrix = compute_cosine_similarity(query_embeddings, doc_embeddings)
-    print(f"\nMatriz de Similitud (Queries x Chunks): {list(similarity_matrix.shape)}")
-    for q_idx, query in enumerate(test_queries):
-        print(f"\nQuery: '{query}'")
-        for d_idx, chunk_text in enumerate(corpus_chunks):
-            score = similarity_matrix[q_idx, d_idx].item()
-            print(f"  -> Similitud con Chunk {d_idx} ({score:.4f}): {repr(chunk_text[:60])}...")
+    print("\n" + "=" * 75)
+    print("DEMO BLOQUE 4: RECUPERACIÓN TOP-K (SIMILITUD COSENO & L2)")
+    print("=" * 75)
+
+    retriever = TopKRetriever(
+        vector_store=vector_store,
+        tokenizer=tokenizer,
+        embedding_model=embedding_model,
+    )
+
+    for query in test_queries:
+        print(f"\nConsulta: '{query}'")
+        
+        # Recuperación por Similitud Coseno (Top-2)
+        top_cosine = retriever.retrieve(query, k=2, metric="cosine")
+        print("  [Top-2 por Similitud Coseno (Mayor score es mejor)]:")
+        for res in top_cosine:
+            print(f"    Rank {res['rank']} (Score: {res['score']:.4f}) -> {repr(res['metadata']['text'][:70])}...")
+
+        # Recuperación por Distancia Euclidiana L2 (Top-2)
+        top_l2 = retriever.retrieve(query, k=2, metric="l2")
+        print("  [Top-2 por Distancia Euclidiana L2 (Menor distancia es mejor)]:")
+        for res in top_l2:
+            print(f"    Rank {res['rank']} (Distancia: {res['score']:.4f}) -> {repr(res['metadata']['text'][:70])}...")
+
