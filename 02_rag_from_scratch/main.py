@@ -405,7 +405,137 @@ class TopKRetriever:
 
 
 # ==============================================================================
-# PRUEBAS Y DEMOSTRACIÓN INTEGRADA (BLOQUES 1, 2, 3 Y 4)
+# BLOQUE 5: GENERACIÓN AUMENTADA (PROMPT CONSTRUCTION & PIPELINE E2E)
+# ==============================================================================
+# Basado en docs.md (Bloque 5).
+#
+# Ensambla el contexto recuperado con directrices explícitas para alimentar
+# cualquier modelo generativo (LLM), mitigando alucinaciones y unificando el flujo.
+
+class AugmentedPromptBuilder:
+    """Constructor de prompts enriquecidos con contexto verificado y scores."""
+
+    @staticmethod
+    def build_prompt(query: str, retrieved_docs: List[Dict[str, Any]]) -> str:
+        """Genera el prompt canónico formateado con los fragmentos recuperados.
+        
+        Args:
+            query: Pregunta del usuario.
+            retrieved_docs: Chunks recuperados devueltos por TopKRetriever.
+            
+        Returns:
+            Prompt delimitado listo para pasar al LLM.
+        """
+        context_blocks = []
+        for doc in retrieved_docs:
+            rank = doc["rank"]
+            score = doc["score"]
+            text = doc["metadata"]["text"].strip()
+            chunk_id = doc["metadata"].get("chunk_id", rank - 1)
+            context_blocks.append(
+                f"[Chunk {chunk_id} (Rank: {rank}, Score: {score:.4f})]\n{text}"
+            )
+
+        context_str = "\n\n".join(context_blocks) if context_blocks else "No se encontró contexto relevante."
+
+        prompt = (
+            "Usa exclusivamente el siguiente contexto verificado para responder la pregunta.\n"
+            "Si la respuesta no se encuentra en el contexto, indica explícitamente que no se dispone de información suficiente.\n\n"
+            "--- CONTEXTO RECUPERADO ---\n"
+            f"{context_str}\n"
+            "---------------------------\n\n"
+            f"Pregunta: {query}\n"
+            "Respuesta:"
+        )
+        return prompt
+
+
+class RAGPipeline:
+    """Orquestador integral E2E que une Ingesta, Vector Store, Retrieval y Prompting."""
+
+    def __init__(
+        self,
+        d_model: int = 64,
+        max_seq_len: int = 64,
+    ):
+        self.d_model = d_model
+        self.max_seq_len = max_seq_len
+        self.tokenizer = SimpleTokenizer()
+        self.embedding_model: SemanticEmbeddingModel = None
+        self.vector_store = InMemoryVectorStore(d_model=d_model)
+        self.retriever: TopKRetriever = None
+
+    def fit_and_index(
+        self,
+        raw_text: str,
+        chunk_strategy: str = "paragraph",
+        chunk_size: int = 180,
+        overlap: int = 30,
+        extra_queries_for_vocab: List[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Ejecuta el pipeline de ingesta completo:
+        Texto crudo -> Chunking -> Vocabulario -> Embeddings -> In-Memory Vector Store.
+        """
+        # 1. Chunking
+        if chunk_strategy == "paragraph":
+            chunks = semantic_paragraph_chunking(raw_text, max_chunk_size=chunk_size, overlap=overlap)
+        else:
+            chunks = sliding_window_chunking(raw_text, chunk_size=chunk_size, overlap=overlap)
+
+        texts = [c["text"] for c in chunks]
+
+        # 2. Vocabulario y Modelo
+        self.tokenizer.build_vocab(texts)
+        if extra_queries_for_vocab:
+            self.tokenizer.build_vocab(extra_queries_for_vocab)
+
+        self.embedding_model = SemanticEmbeddingModel(
+            vocab_size=self.tokenizer.vocab_size,
+            d_model=self.d_model,
+            max_seq_len=self.max_seq_len,
+        )
+        self.embedding_model.eval()
+
+        # 3. Vectorización de Chunks
+        ids, mask = self.tokenizer.encode(texts)
+        with torch.no_grad():
+            doc_embeddings = self.embedding_model(ids, mask)
+
+        # 4. Almacenamiento en Vector Store
+        self.vector_store.add(doc_embeddings, chunks)
+        
+        # 5. Inicializar motor de recuperación
+        self.retriever = TopKRetriever(
+            vector_store=self.vector_store,
+            tokenizer=self.tokenizer,
+            embedding_model=self.embedding_model,
+        )
+        return chunks
+
+    def query(
+        self,
+        question: str,
+        k: int = 2,
+        metric: str = "cosine",
+    ) -> Dict[str, Any]:
+        """Ejecuta el ciclo de inferencia y aumento:
+        Question -> Top-K Retrieval -> Augmented Prompt.
+        """
+        if self.retriever is None:
+            raise RuntimeError("Debes indexar documentos con fit_and_index() antes de consultar.")
+
+        retrieved_docs = self.retriever.retrieve(question, k=k, metric=metric)
+        augmented_prompt = AugmentedPromptBuilder.build_prompt(question, retrieved_docs)
+
+        return {
+            "query": question,
+            "retrieved_docs": retrieved_docs,
+            "augmented_prompt": augmented_prompt,
+        }
+
+
+# ==============================================================================
+# PRUEBAS Y DEMOSTRACIÓN INTEGRADA (BLOQUES 1 AL 5)
 # ==============================================================================
 if __name__ == "__main__":
     sample_text = (
@@ -431,68 +561,41 @@ if __name__ == "__main__":
         print(f"[{c['chunk_id']}] -> {repr(c['text'])}")
 
     print("\n" + "=" * 75)
-    print("DEMO BLOQUE 2: GENERACIÓN DE EMBEDDINGS Y NORMALIZACIÓN L2")
+    print("DEMO BLOQUE 2, 3, 4 Y 5: PIPELINE RAG DE EXTREMO A EXTREMO")
     print("=" * 75)
 
-    corpus_texts = [c["text"] for c in para_chunks]
-    
-    tokenizer = SimpleTokenizer()
-    tokenizer.build_vocab(corpus_texts)
-    
     test_queries = [
         "El primer paso del pipeline es el chunking",
         "Generación de lenguaje y búsqueda de información",
     ]
-    tokenizer.build_vocab(test_queries)
+
+    # Instanciar el pipeline completo
+    rag_pipe = RAGPipeline(d_model=64, max_seq_len=64)
     
-    print(f"Tamaño del vocabulario: {tokenizer.vocab_size} tokens")
-
-    d_model = 64
-    embedding_model = SemanticEmbeddingModel(
-        vocab_size=tokenizer.vocab_size,
-        d_model=d_model,
-        max_seq_len=64,
+    # Ingesta completa (Chunking -> Embeddings -> VectorStore)
+    indexed_chunks = rag_pipe.fit_and_index(
+        raw_text=sample_text,
+        chunk_strategy="paragraph",
+        chunk_size=180,
+        overlap=30,
+        extra_queries_for_vocab=test_queries,
     )
-    embedding_model.eval()
+    print(f"Ingesta completada:")
+    print(f"  - Chunks indexados: {len(indexed_chunks)}")
+    print(f"  - Vocabulario: {rag_pipe.tokenizer.vocab_size} tokens")
+    print(f"  - Matriz M_docs: {list(rag_pipe.vector_store.vectors.shape)}")
 
-    chunk_ids, chunk_mask = tokenizer.encode(corpus_texts)
-    with torch.no_grad():
-        doc_embeddings = embedding_model(chunk_ids, chunk_mask)
-
-    print(f"Dimensión del tensor M_docs: {list(doc_embeddings.shape)} [N, d]")
-    print(f"Norma L2 de cada embedding: {torch.norm(doc_embeddings, p=2, dim=-1).tolist()}")
-
+    # Inferencia y generación de prompts aumentados
     print("\n" + "=" * 75)
-    print("DEMO BLOQUE 3: INDEXACIÓN EN IN-MEMORY VECTOR STORE")
+    print("DEMO BLOQUE 5: GENERACIÓN DE PROMPTS AUMENTADOS")
     print("=" * 75)
-
-    vector_store = InMemoryVectorStore(d_model=d_model)
-    vector_store.add(doc_embeddings, para_chunks)
-    print(f"Documentos indexados en VectorStore: {len(vector_store)}")
-    print(f"Dimensiones de la matriz interna de vectores: {list(vector_store.vectors.shape)}")
-
-    print("\n" + "=" * 75)
-    print("DEMO BLOQUE 4: RECUPERACIÓN TOP-K (SIMILITUD COSENO & L2)")
-    print("=" * 75)
-
-    retriever = TopKRetriever(
-        vector_store=vector_store,
-        tokenizer=tokenizer,
-        embedding_model=embedding_model,
-    )
 
     for query in test_queries:
-        print(f"\nConsulta: '{query}'")
-        
-        # Recuperación por Similitud Coseno (Top-2)
-        top_cosine = retriever.retrieve(query, k=2, metric="cosine")
-        print("  [Top-2 por Similitud Coseno (Mayor score es mejor)]:")
-        for res in top_cosine:
-            print(f"    Rank {res['rank']} (Score: {res['score']:.4f}) -> {repr(res['metadata']['text'][:70])}...")
+        result = rag_pipe.query(query, k=2, metric="cosine")
+        print(f"\n>>> CONSULTA: '{result['query']}'")
+        print(">>> PROMPT AUMENTADO GENERADO:")
+        print("-" * 50)
+        print(result["augmented_prompt"])
+        print("-" * 50)
 
-        # Recuperación por Distancia Euclidiana L2 (Top-2)
-        top_l2 = retriever.retrieve(query, k=2, metric="l2")
-        print("  [Top-2 por Distancia Euclidiana L2 (Menor distancia es mejor)]:")
-        for res in top_l2:
-            print(f"    Rank {res['rank']} (Distancia: {res['score']:.4f}) -> {repr(res['metadata']['text'][:70])}...")
 

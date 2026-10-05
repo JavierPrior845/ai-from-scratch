@@ -156,26 +156,41 @@ Dada una consulta de usuario $q$, localiza de forma vectorizada los $K$ fragment
 
 ---
 
-### Bloque 5: Generación Aumentada (Prompt Construction & Generation)
+### Bloque 5: Generación Aumentada (Prompt Construction & Pipeline)
 
-Estructuración del contexto inyectado al modelo generativo.
+Estructuración estricta del contexto recuperado para su inyección en un modelo generativo y orquestación unificada de extremo a extremo.
+
+* **Valores, Componentes y Entradas involucradas:**
+  * **Resultados Recuperados ($\mathcal{R}_{1..K}$):** Chunks de mayor puntuación devueltos por el `TopKRetriever` junto con sus scores y metadatos.
+  * **Consulta del Usuario ($q$):** Cadena de texto con la pregunta original.
+  * **Plantilla de Sistema / Instrucciones de Guarda:** Directrices que fuerzan al modelo a basarse exclusivamente en la evidencia explícita recuperada.
+  * **Prompt Aumentado Ensamblado ($P_{\text{rag}}$):** Cadena de texto final delimitada y estructurada.
+
+* **Mecanismos de Mitigación de Alucinaciones:**
+  1. **Delimitación Explícita:** Uso de marcadores (`--- CONTEXTO RECUPERADO ---`) para separar claramente los hechos del conocimiento general del modelo.
+  2. **Trazabilidad y Scoring:** Cada fragmento incluye su identificador de chunk y puntuación de similitud, permitiendo al evaluador inspeccionar la calidad del soporte.
+  3. **Cláusula de Salvaguarda Negativa:** Si la evidencia es insuficiente o el score máximo queda por debajo de un umbral $\tau$, se estipula no conjeturar.
 
 * **Plantilla Canónica:**
   ```text
   Usa exclusivamente el siguiente contexto verificado para responder la pregunta.
-  Si la respuesta no se encuentra en el contexto, indica explícitamente que no se dispone de información.
+  Si la respuesta no se encuentra en el contexto, indica explícitamente que no se dispone de información suficiente.
 
   --- CONTEXTO RECUPERADO ---
-  [Chunk 1 (Score: 0.89)]
-  {texto_chunk_1}
+  [Chunk 1 (Score: 0.9311)]
+  El primer paso del pipeline es el chunking...
 
-  [Chunk 2 (Score: 0.82)]
-  {texto_chunk_2}
+  [Chunk 2 (Score: 0.9165)]
+  Al aplicar solapamiento (overlap), evitamos cortar oraciones...
   ---------------------------
 
-  Pregunta: {query_usuario}
+  Pregunta: ¿Cuál es el primer paso del pipeline?
   Respuesta:
   ```
+
+* **Orquestador `RAGPipeline` (Flujo Integral E2E):**
+  $$\text{Documento} \xrightarrow{\text{Chunking}} \text{Corpus Chunks} \xrightarrow{\text{Embeddings}} M_{docs} \xrightarrow{\text{Indexación}} \text{VectorStore}$$
+  $$\text{Query } q \xrightarrow{\text{Embedding}} \hat{\mathbf{q}} \xrightarrow{\hat{\mathbf{q}} \cdot M_{docs}^T} \text{Top-}K \xrightarrow{\text{PromptBuilder}} P_{\text{rag}} \xrightarrow{\text{LLM / Generador}} \text{Respuesta Fundamentada}$$
 
 ---
 
