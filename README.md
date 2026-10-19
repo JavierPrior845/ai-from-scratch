@@ -40,7 +40,12 @@ This repository is organized as an evolving monorepo where each subdirectory con
 │
 ├── 02_rag_from_scratch/            # Module 02: Retrieval-Augmented Generation from Scratch
 │   ├── docs.md                    # RAG theory, chunking, embeddings & vector search math
-│   └── (code implementation)      # Pure PyTorch vector store & pipeline
+│   └── main.py                    # Pure PyTorch vector store & pipeline
+│
+├── 03_agent_from_scratch/          # Module 03: Autonomous Agent Loop & ReAct from Scratch
+│   ├── docs.md                    # ReAct theory, tool schemas, memory & HITL guardrails
+│   ├── main.py                    # Pure Python agent loop with automatic @tool introspection
+│   └── README.md                  # Module quick start & architecture guide
 │
 └── README.md                       # Main Repository Overview (This file)
 ```
@@ -74,6 +79,19 @@ The second module implements an end-to-end **Retrieval-Augmented Generation (RAG
 - **In-Memory Vector Store:** Pure PyTorch tensor matrix ($N \times d$) storing embeddings and metadata.
 - **Vectorized Search:** High-performance Cosine Similarity and Dot-Product ranking via matrix multiplication $\mathbf{s} = \mathbf{q} \cdot M_{docs}^T$ with `torch.topk`.
 - **Augmented Prompt Engineering:** Context-injected generation prompt creation.
+
+---
+
+## 🤖 Module 03: Autonomous Agent Loop & ReAct (`03_agent_from_scratch`)
+
+The third module implements an autonomous **ReAct (Reason + Act)** Agent execution engine from first principles in pure Python without framework wrappers (*LangChain, CrewAI, AutoGen*).
+
+### Key Components:
+- **Automated `@tool` Decorator:** Inspects native Python function signatures and type-hints to auto-generate OpenAPI-compliant JSON Schemas.
+- **ReAct Execution Engine:** Orchestrates the closed-loop cycle of *Perception $\rightarrow$ Thought $\rightarrow$ Action $\rightarrow$ Observation $\rightarrow$ Stopping Criterion*.
+- **Sliding-Window Memory Manager:** Prevents Context Window degradation while keeping System Prompts permanently anchored.
+- **Deterministic Guardrails & HITL:** Intercepts high-risk operations and enforces Human-in-the-Loop approvals before dispatch.
+
 
 ---
 
