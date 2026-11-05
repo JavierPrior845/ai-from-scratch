@@ -47,6 +47,10 @@ This repository is organized as an evolving monorepo where each subdirectory con
 │   ├── main.py                    # Pure Python agent loop with automatic @tool introspection
 │   └── README.md                  # Module quick start & architecture guide
 │
+├── 04_lora_from_scratch/           # Module 04: LoRA (Low-Rank Adaptation) from Scratch
+│   ├── docs.md                    # Mathematical derivations, gradient dynamics & weight merging
+│   └── main.py                    # Implementation fine tuning
+│
 └── README.md                       # Main Repository Overview (This file)
 ```
 
