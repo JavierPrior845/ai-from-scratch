@@ -25,12 +25,57 @@ where:
 * $r \ll \min(d, k)$ (commonly $r \in \{4, 8, 16, 32\}$)
 
 ### 1.2 Forward Propagation in Linear Layers
-For an input activation batch $X \in \mathbb{R}^{b \times s \times k}$ (with batch size $b$ and sequence length $s$):
+For an input activation batch $X \in \mathbb{R}^{b \times s \times k}$ (with batch size $b$ and sequence length $s$, representing $N = b \cdot s$ total tokens):
 
 $$h = X W_0^T + \frac{\alpha}{r} \left( (X A^T) B^T \right)$$
 
-* Notice the associative grouping: $(X A^T) B^T$. We first project the input dimension $k$ down to rank $r$, and then project rank $r$ up to dimension $d$.
-* Flop count for adapter branch: $\mathcal{O}(b \cdot s \cdot (k \cdot r + r \cdot d))$, compared to $\mathcal{O}(b \cdot s \cdot k \cdot d)$ if full dense $\Delta W$ were used.
+* **Asociatividad clave:** $(X A^T) B^T$. Nunca multiplicamos $B \cdot A$ primero en el forward pass porque crearía una matriz intermedia densa gigante de $d \times k$. En su lugar, proyectamos secuencialmente los tokens de entrada $k \to r$ y luego $r \to d$.
+* **Desglose formal del conteo de FLOPs (Líneas 33-34):**
+  1. **Si usáramos una matriz densa $\Delta W \in \mathbb{R}^{d \times k}$:** Multiplicar $X \in \mathbb{R}^{(b \cdot s) \times k}$ por $\Delta W^T \in \mathbb{R}^{k \times d}$ requiere:
+     $$\mathcal{O}(b \cdot s \cdot k \cdot d) \text{ operaciones}$$
+  2. **En la rama LoRA asociativa:**
+     * Proyección descendente $X A^T$: $(b \cdot s \times k) \times (k \times r) \implies \mathcal{O}(b \cdot s \cdot k \cdot r)$
+     * Proyección ascendente $(X A^T) B^T$: $(b \cdot s \times r) \times (r \times d) \implies \mathcal{O}(b \cdot s \cdot r \cdot d)$
+     * **Cómputo total de la rama adaptadora:**
+       $$\mathcal{O}(b \cdot s \cdot (k \cdot r + r \cdot d)) = \mathcal{O}(b \cdot s \cdot r \cdot (k + d))$$
+  3. **Ejemplo numérico real (LLaMA-7B: $k = d = 4096$, con $r = 8$):**
+     * Rama densa: $4096 \times 4096 \approx 16.78$ millones de operaciones por token.
+     * Rama LoRA: $8 \times (4096 + 4096) = 65.536$ operaciones por token.
+     * **Reducción de coste computacional:** $\frac{k \cdot d}{r \cdot (k + d)} = \frac{4096 \times 4096}{8 \times 8192} = 256\times$ menos operaciones, además de evitar materializar matrices densas en memoria VRAM.
+
+### 1.3 Ubicación Arquitectónica y Dinámica en el Transformer
+
+#### ¿Dónde se colocan las matrices $A$ y $B$?
+Las matrices $A$ y $B$ **no se colocan antes ni después del Transformer en su conjunto**, sino **en paralelo a capas lineales específicas (`nn.Linear`)**:
+
+```
+                       Entrada X  (dimensión k)
+                          /                    \
+                         /                      \
+                        v                        v
+               [ W_0 congelado ]              [ A ] (k -> r)
+                (dimensión d)                    v
+                        |                     [ B ] (r -> d)
+                        |                        v
+                        |                  * (alpha / r)
+                        \                        /
+                         \                      /
+                          + ----> ( Suma ) <--- +
+                                     v
+                              Salida h (dimensión d)
+```
+
+#### ¿A qué matrices de pesos se aplican?
+Cada proyección lineal que se decide adaptar recibe **su propio par independiente $(A, B)$** (no se comparten matrices entre capas):
+
+1. **Atención Multi-Cabeza (MHA):**
+   * **Original (Hu et al., 2021):** Se aplicaba únicamente a las proyecciones de **Query ($W_q$)** y **Value ($W_v$)**, manteniendo congeladas $W_k$ y $W_{out}$. Demostraron que adaptar $W_q$ y $W_v$ era suficiente para igualar el fine-tuning completo.
+   * **Enfoque moderno (QLoRA / PEFT):** Se suele aplicar a todas las proyecciones de atención: $W_q, W_k, W_v, W_o$.
+2. **Capas Feed-Forward (MLP / FFN):**
+   * En modelos modernos (como LLaMA, Mistral) se aplica a las proyecciones $W_{gate}, W_{up}, W_{down}$.
+3. **Clarificación sobre Backpropagation:**
+   * La retropropagación no tiene "matrices de pesos propias"; es el algoritmo de diferenciación automática que computa los gradientes de la pérdida sobre las matrices existentes del forward.
+   * Al congelar los pesos pre-entrenados ($W_0$.`requires_grad = False`), durante el backward **no se calculan ni almacenan gradientes para $W_0$**, ni se guardan estados del optimizador (momentos $m_t, v_t$ de AdamW para $W_0$). Únicamente $A$ y $B$ reciben gradientes y consumen memoria de optimizador.
 
 ---
 
