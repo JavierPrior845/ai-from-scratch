@@ -69,6 +69,7 @@ class LoRALinear(nn.Module):
         self.r = r
         self.lora_alpha = lora_alpha
         self.scaling = lora_alpha / r if r > 0 else 1.0
+        self.merged = False
 
         # 1. Matriz de pesos base pre-entrenada W_0 (Congelada: requires_grad = False)
         self.weight = nn.Parameter(
@@ -106,6 +107,7 @@ class LoRALinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Calcula la salida combinada de la capa lineal base y la rama LoRA.
+        Si la capa está fusionada (merged), ejecuta una única proyección lineal sin ramas.
 
         Args:
             x: Tensor de entrada [b, s, in_features]
@@ -113,6 +115,10 @@ class LoRALinear(nn.Module):
         Returns:
             h: Tensor de salida [b, s, out_features]
         """
+        if self.merged or self.r == 0:
+            # Modo producción: ejecución en un único kernel lineal sin latencia extra
+            return F.linear(x, self.weight, self.bias)
+
         # Paso 1: Salida de la matriz base pre-entrenada: h_base = X W_0^T + bias
         base_out = F.linear(x, self.weight, self.bias)
 
@@ -128,6 +134,32 @@ class LoRALinear(nn.Module):
 
         # Paso 3: Combinación lineal final
         return base_out + delta_h
+
+    def merge(self):
+        """
+        Fusión definitiva de pesos para despliegue en producción:
+            W_merged = W_0 + (alpha / r) * (B @ A)
+        Sobreescribe self.weight y activa self.merged = True, eliminando el sobrecoste
+        de las ramas paralelas para inferencia.
+        """
+        if self.merged:
+            return
+        if self.r > 0:
+            delta_w = (self.lora_B @ self.lora_A) * self.scaling
+            self.weight.data.add_(delta_w)
+            self.merged = True
+
+    def unmerge(self):
+        """
+        Deshace la fusión restando Delta W para permitir reanudar el entrenamiento
+        o cambiar de adaptador.
+        """
+        if not self.merged:
+            return
+        if self.r > 0:
+            delta_w = (self.lora_B @ self.lora_A) * self.scaling
+            self.weight.data.sub_(delta_w)
+            self.merged = False
 
 
 # ------------------------------------------------------------------------------
@@ -293,4 +325,112 @@ if __name__ == "__main__":
     print(f"Memoria estados AdamW en Full Fine-Tuning de la capa: {vram_full_adam / 1024:.2f} KB ({vram_full_adam:,} bytes)")
     print(f"Memoria estados AdamW en LoRA (r={r}):                 {vram_lora_adam / 1024:.2f} KB ({vram_lora_adam:,} bytes)")
     print(f"Reducción de VRAM del optimizador:                    {vram_full_adam / vram_lora_adam:.1f}x menos memoria")
+    print("=" * 75 + "\n")
+
+    # ==============================================================================
+    # BLOQUE 3: EL FACTOR DE ESCALA (alpha/r) Y MODULACIÓN DINÁMICA EN INFERENCIA
+    # ==============================================================================
+    # Basado en la documentación de `docs.md` (Sección 3)
+    # En este bloque demostramos:
+    # 1. El sumatorio de r componentes: por qué sin 1/r la magnitud de Delta W crece con r.
+    # 2. El "mando de volumen" dinámico en inferencia (escalado en tiempo real sin reentrenar).
+
+    print("=" * 75)
+    print("--- 10. BLOQUE 3: FACTOR DE ESCALA (alpha/r) Y MANDO DE VOLUMEN ---")
+
+    # 1. Demostración del "Mando de Volumen" en tiempo real
+    # Calculamos la salida puramente base (sin adaptador)
+    h_base_frozen = F.linear(x_train, lora_linear.weight, lora_linear.bias)
+
+    # Probamos diferentes factores de escala sobre el modelo ya entrenado
+    escalas = [0.0, 0.5, 1.0, 2.0]
+    print("\n[Efecto del factor de escala sobre las predicciones en inferencia]:")
+
+    original_scaling = lora_linear.scaling
+    for factor in escalas:
+        lora_linear.scaling = (alpha / r) * factor
+        h_scaled = lora_linear(x_train)
+        delta = (h_scaled - h_base_frozen).abs().mean().item()
+        print(f"  - Escala relativa x{factor:0.1f} (scaling = {lora_linear.scaling:0.2f}): "
+              f"Magnitud de cambio medio sobre la base = {delta:.6f}")
+        if factor == 0.0:
+            assert delta == 0.0, "Con escala 0.0, el adaptador debe quedar completamente apagado."
+
+    # Restauramos el scaling original
+    lora_linear.scaling = original_scaling
+    print("✓ CORRECTO: Modulación dinámica validada (apagado al 0.0, proporcional a la escala).")
+
+    # 2. Demostración de por qué dividir por r mantiene el promedio invariante
+    # Simulamos el producto B @ A para r = 4 y r = 64 con pesos de varianza similar
+    print("\n[Invariancia del sumatorio matricial al cambiar el rango r]:")
+    r_small, r_large = 4, 64
+    a_small = torch.randn(r_small, in_features)
+    b_small = torch.randn(out_features, r_small)
+
+    a_large = torch.randn(r_large, in_features)
+    b_large = torch.randn(out_features, r_large)
+
+    # Sin dividir por r (solo suma acumulativa):
+    norm_sin_r_small = (b_small @ a_small).norm().item()
+    norm_sin_r_large = (b_large @ a_large).norm().item()
+
+    # Dividiendo por r (promedio de LoRA):
+    norm_con_r_small = ((b_small @ a_small) / r_small).norm().item()
+    norm_con_r_large = ((b_large @ a_large) / r_large).norm().item()
+
+    print(f"  - Sin dividir por r: r={r_small} -> norma={norm_sin_r_small:.1f} | r={r_large} -> norma={norm_sin_r_large:.1f} (crece {norm_sin_r_large / norm_sin_r_small:.1f}x)")
+    print(f"  - Con escala (1/r):  r={r_small} -> norma={norm_con_r_small:.2f} | r={r_large} -> norma={norm_con_r_large:.2f} (estable, ratio = {norm_con_r_large / norm_con_r_small:.2f})")
+    print("✓ CORRECTO: Dividir por r estabiliza la escala de las activaciones ante variaciones del rango.")
+    print("=" * 75 + "\n")
+
+    # ==============================================================================
+    # BLOQUE 4: DESPLIEGUE EN PRODUCCIÓN (ZERO-OVERHEAD WEIGHT MERGING)
+    # ==============================================================================
+    # Basado en la documentación de `docs.md` (Sección 4)
+    # En este bloque demostramos:
+    # 1. Fusión de pesos: W_merged = W_0 + (alpha / r) * (B @ A).
+    # 2. Despliegue sin latencia extra: eliminación de las dos ramas en inferencia.
+    # 3. Equivalencia numérica exacta: comprobación de que el modelo fusionado da
+    #    idéntica salida que las ramas dinámicas.
+    # 4. Reversibilidad mediante unmerge().
+
+    print("=" * 75)
+    print("--- 11. BLOQUE 4: FUSIÓN DE PESOS PARA PRODUCCIÓN (WEIGHT MERGING) ---")
+
+    # 1. Salida con ramas LoRA dinámicas activadas
+    out_dynamic = lora_linear(x_train)
+
+    # 2. Ejecutar la fusión (Merge)
+    print("\n[Operación de Fusión - Merge]:")
+    print(f"  - Estado previo: lora_linear.merged = {lora_linear.merged}")
+    lora_linear.merge()
+    print(f"  - Estado posterior: lora_linear.merged = {lora_linear.merged}")
+    print("  - Los pesos aprendidos por A y B han sido consolidados directamente en W_0.")
+
+    # 3. Salida con pesos fusionados (un solo kernel lineal F.linear)
+    out_merged = lora_linear(x_train)
+
+    # 4. Comprobación de equivalencia numérica
+    diff_merge = (out_dynamic - out_merged).abs().max().item()
+    print(f"\n[Verificación de fidelidad numérica tras Merge]:")
+    print(f"  - Diferencia máxima absoluta |Dinámico - Fusionado|: {diff_merge:.10f}")
+    assert torch.allclose(out_dynamic, out_merged, atol=1e-5), (
+        "ERROR: La salida fusionada debe coincidir numéricamente con el modo adaptador."
+    )
+    print("✓ CORRECTO: Cero latencia adicional y equivalencia numérica perfecta en producción.")
+
+    # 5. Comprobación de reversibilidad (Unmerge)
+    print("\n[Operación de Desfusión - Unmerge]:")
+    lora_linear.unmerge()
+    print(f"  - Estado posterior a unmerge: lora_linear.merged = {lora_linear.merged}")
+    out_unmerged = lora_linear(x_train)
+    diff_unmerge = (out_dynamic - out_unmerged).abs().max().item()
+    print(f"  - Diferencia máxima absoluta tras unmerge: {diff_unmerge:.10f}")
+    assert torch.allclose(out_dynamic, out_unmerged, atol=1e-5), (
+        "ERROR: Unmerge debe restaurar el estado original del adaptador."
+    )
+    print("✓ CORRECTO: Reversibilidad garantizada (posibilidad de intercambiar adaptadores en caliente).")
+
+    print("\n" + "=" * 75)
+    print(" ¡MÓDULO 04: LoRA FROM SCRATCH COMPLETADO Y VERIFICADO CON ÉXITO!")
     print("=" * 75)

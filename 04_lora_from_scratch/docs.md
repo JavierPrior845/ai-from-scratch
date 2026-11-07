@@ -157,22 +157,96 @@ En el fine-tuning tradicional, el mayor consumidor de memoria VRAM no son los pe
 
 ---
 
-## 3. Scaling Factor $\alpha$ & The $\frac{\alpha}{r}$ Ratio
+## 3. Scaling Factor $\alpha$, Learning Rate $\eta$ & The $\frac{\alpha}{r}$ Ratio
 
-* $\alpha$ is a constant hyperparameter. When adjusting the rank $r$, scaling by $\frac{\alpha}{r}$ eliminates the need to aggressively re-tune the learning rate $\eta$.
-* A common rule of thumb in industry is to set $\alpha = 2 \times r$ (or $\alpha = r$), which sets the scaling factor to $2.0$ or $1.0$.
+### 3.1 Fundamentos del Learning Rate ($\eta$): La Analogía de la Montaña con Niebla
+El **Learning Rate** (tasa de aprendizaje $\eta$ o `lr` en código) determina el **tamaño del paso** que da el optimizador al corregir los pesos en cada iteración:
+$$\theta_{\text{nuevo}} = \theta_{\text{anterior}} - \eta \cdot \nabla_\theta \mathcal{L}$$
+
+* **Analogía intuitiva:**
+  * Imagina que estás en lo alto de una montaña cubierta por una densa niebla y necesitas descender hasta el fondo del valle:
+    * **Pérdida ($\mathcal{L}$):** La altitud a la que te encuentras (el error actual del modelo).
+    * **Gradiente ($\nabla \mathcal{L}$):** Tu brújula; mide la pendiente bajo tus pies y señala en qué dirección está la cuesta abajo.
+    * **Learning Rate ($\eta$):** La longitud de la zancada que decides dar en esa dirección.
+
+```
+       Paso demasiado GRANDE                  Paso EQUILIBRADO                  Paso demasiado PEQUEÑO
+             (Diverge)                          (Convergencia)                      (Muy lento)
+
+          \               /                  \               /                  \               /
+           \  *       *  /                    \             /                    \  *          /
+            \   \   /   /                      \   *       /                      \  \ *       /
+             \    X    /                        \    \    /                        \   \ *     /
+              \       /                          \     * /                          \    \ *   /
+               \_____/                            \__*__/                            \_____/
+       (Rebota y no cae al valle)          (Llega al valle con éxito)         (Tarda una eternidad)
+```
+
+* **Diferencia entre Full Fine-Tuning y LoRA:**
+  * **Full Fine-Tuning:** Requiere un `lr` muy conservador (ej. $10^{-5}$ o $2 \times 10^{-5}$). Un paso excesivo sobre los miles de millones de pesos pre-entrenados destruiría las capacidades lingüísticas generales del modelo (*olvido catastrófico*).
+  * **LoRA:** Como $W_0$ está blindada con candado (`requires_grad = False`) y las matrices $A$ y $B$ parten de cero, podemos aplicar un `lr` mucho más agresivo (ej. $10^{-3}$ o $3 \times 10^{-4}$, ¡hasta $50\times$ o $100\times$ más rápido!).
+
+---
+
+### 3.2 ¿Por qué se divide por $r$? La Mecánica del Sumatorio Matricial
+La actualización en LoRA se define como:
+$$\Delta W = \frac{\alpha}{r} (B \cdot A)$$
+
+Analicemos qué ocurre en **una sola casilla individual** (fila $i$, columna $j$) del producto de matrices $B \in \mathbb{R}^{d \times r}$ y $A \in \mathbb{R}^{r \times k}$:
+$$\Delta W_{ij} = \frac{\alpha}{r} \sum_{l=1}^{r} B_{il} \cdot A_{lj} = \frac{\alpha}{r} \left( B_{i1} A_{1j} + B_{i2} A_{2j} + \dots + B_{ir} A_{rj} \right)$$
+
+Observa el sumatorio: **acumula exactamente $r$ multiplicaciones**.
+
+* **Si no dividiéramos por $r$ (solo multiplicáramos por $\alpha$):**
+  * Con $r = 4$, cada elemento de $\Delta W$ suma 4 términos.
+  * Con $r = 64$, cada elemento de $\Delta W$ suma 64 términos.
+  * **Consecuencia en el paso de optimización:** Al pasar de $r=4$ a $r=64$, la magnitud de las activaciones y de los gradientes se multiplicaría por $16\times$ de forma puramente artificial. Un paso que con $r=4$ era suave y estable se convertiría en una zancada 16 veces más violenta, desestabilizando el entrenamiento.
+  * Para compensarlo manualmente, el ingeniero se vería obligado a buscar empíricamente un nuevo *learning rate* $\eta$ cada vez que cambie el rango $r$.
+
+* **La solución de LoRA con $\frac{\alpha}{r}$:**
+  $$\Delta W = \alpha \cdot \underbrace{\left( \frac{1}{r} \sum_{l=1}^{r} B_{il} A_{lj} \right)}_{\text{¡Un promedio invariante, no una suma acumulativa!}}$$
+  Al dividir por $r$, la acumulación se normaliza en un **promedio**. La magnitud de la actualización efectiva por paso se mantiene prácticamente constante sin importar si eliges $r=4, 8, 16, 32$ o $64$.
+  > **Regla de oro de la industria:** Fija $\alpha = 2 \times r$ (o $\alpha = r$, que produce un factor de escala de $2.0$ o $1.0$) y podrás variar el rango $r$ sin tener que volver a calibrar el *learning rate* $\eta$.
+
+---
+
+### 3.3 La Analogía de los Remeros en el Barco
+* Imagina un barco impulsado por **$r$ remeros** ($A$ y $B$).
+* El **Learning Rate ($\eta$)** es la fuerza con la que les ordenas remar a cada uno.
+* Si tienes **4 remeros** y les pides remar con fuerza estándar, el barco navega con buen ritmo y control.
+* Si metes **64 remeros** y todos siguen remando con la misma fuerza estándar acumulada, ¡el barco saldrá despedido a una velocidad incontrolable y chocará!
+* El factor $\frac{\alpha}{r}$ reparte el impulso: a más remeros ($r$), divide automáticamente la fuerza unitaria para que **el barco siga avanzando a la misma velocidad controlada sin tener que recalibrar la fuerza de la orden ($\eta$)**.
+
+---
+
+### 3.4 El "Mando de Volumen" en Inferencia Dinámica
+En fase de inferencia o despliegue, el factor de escala $\text{scaling} = \frac{\alpha}{r}$ actúa como un potenciómetro en tiempo real sin requerir re-entrenamiento:
+* $\text{scaling} = 1.0$: Influencia nominal completa del fine-tuning.
+* $\text{scaling} = 0.5$: Atenuación suave de la tarea especializada al 50%.
+* $\text{scaling} = 0.0$: **Desconexión instantánea del adaptador** (el modelo vuelve a comportarse 100% como la base pre-entrenada).
+* $\text{scaling} > 1.0$: Amplificación intencionada del estilo o comportamiento aprendido.
 
 ---
 
 ## 4. Production Deployment: Zero-Overhead Weight Merging
 
-During training, keeping the two paths separate is mandatory to update only $A$ and $B$.
-In production serving (e.g., using vLLM or Ollama), maintaining two separate matrix multiplications per linear layer introduces latency and degrades kernel execution efficiency.
+### 4.1 Fusión Matemática de Pesos (Merge)
+Durante el entrenamiento, mantener las dos ramas separadas es imprescindible para calcular gradientes exclusivamente sobre $A$ y $B$.
+Sin embargo, en entornos de producción e inferencia masiva (ej. **vLLM, Ollama, TensorRT-LLM**), ejecutar dos multiplicaciones de matrices y sumas paralelas en cada capa lineal introduce sobrecoste de latencia (*kernel launch overhead* y accesos a memoria).
 
-Because matrix multiplication is bilinear:
-$$X W_0^T + \frac{\alpha}{r} X A^T B^T = X \left( W_0 + \frac{\alpha}{r} B A \right)^T$$
+Dado que la multiplicación de matrices es bilineal y distributiva:
+$$X W_0^T + \frac{\alpha}{r} \left( (X A^T) B^T \right) = X W_0^T + X \left( \frac{\alpha}{r} B A \right)^T = X \left( W_0 + \frac{\alpha}{r} (B \cdot A) \right)^T$$
 
-We compute:
+Podemos consolidar la adaptación en una única matriz de pesos antes del despliegue:
 $$W_{\text{merged}} = W_0 + \frac{\alpha}{r} (B \cdot A)$$
 
-We overwrite the weights of the base model with $W_{\text{merged}}$ and discard $A$ and $B$. The deployed model has **zero additional latency and zero additional memory footprint**.
+Sobreescribimos la matriz de pesos del modelo base con $W_{\text{merged}}$ y descartamos las matrices $A$ y $B$.
+
+---
+
+### 4.2 Ventajas del Despliegue con Pesos Fusionados
+1. **Cero Latencia Adicional:** El modelo fusionado tiene exactamente la misma arquitectura y número de operaciones que el modelo base original.
+2. **Cero Sobrecoste de Memoria:** No se requiere reservar VRAM para almacenar $A$, $B$ ni activaciones intermedias del espacio latente $r$.
+3. **Compatibilidad Universal:** Cualquier motor de inferencia estándar o compilador optimizado (C++, Triton, ONNX, llama.cpp) puede ejecutar el modelo resultante sin soporte específico para LoRA.
+4. **Reversibilidad (`unmerge`):** Si se desea recuperar el modelo base original o cambiar de adaptador, basta con restar el delta calculado:
+   $$W_0 = W_{\text{merged}} - \frac{\alpha}{r} (B \cdot A)$$
