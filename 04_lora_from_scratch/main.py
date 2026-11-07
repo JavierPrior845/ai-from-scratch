@@ -194,4 +194,103 @@ if __name__ == "__main__":
     print(f"FLOPs por token (caso denso Delta W): {dense_flops_per_token:,}")
     print(f"FLOPs por token (rama asociativa LoRA): {lora_flops_per_token:,}")
     print(f"Reducción computacional en la rama adaptadora: {dense_flops_per_token / lora_flops_per_token:.1f}x menos operaciones")
+    print("=" * 75 + "\n")
+
+    # ==============================================================================
+    # BLOQUE 2: DINÁMICA DE GRADIENTES, AISLAMIENTO Y OPTIMIZACIÓN (BACKPROPAGATION)
+    # ==============================================================================
+    # Basado en la documentación de `docs.md` (Sección 2)
+    # En este bloque verificamos empíricamente:
+    # 1. Que W_0 no recibe gradientes (grad is None).
+    # 2. La asimetría del paso 0: grad(B) != 0 mientras grad(A) == 0 (porque B=0).
+    # 3. La propagación hacia atrás a la entrada X (nabla_X L).
+    # 4. La actualización con AdamW y rotura orgánica de simetría en el paso 1.
+    # 5. El análisis de ahorro masivo de memoria VRAM en el optimizador.
+
+    print("=" * 75)
+    print("--- 6. BLOQUE 2: DINÁMICA DE GRADIENTES Y BACKPROPAGATION ---")
+
+    # 1. Entrada con tracking de gradientes para verificar gradiente hacia capas anteriores (nabla_X L)
+    x_train = torch.randn(batch_size, seq_len, in_features, requires_grad=True)
+    target = torch.randn(batch_size, seq_len, out_features)
+
+    # 2. Forward pass y cálculo de la función de pérdida (MSE como ejemplo de L)
+    output = lora_linear(x_train)
+    loss = F.mse_loss(output, target)
+    print(f"Pérdida inicial en paso 0 (L): {loss.item():.6f}")
+
+    # 3. Retropropagación (Backpropagation)
+    loss.backward()
+
+    # 4. Inspección de gradientes en el paso 0
+    print("\n[Diagnóstico de Gradientes al Paso 0]:")
+    print(f"  - Gradiente en W_0 base (congelado):       {lora_linear.weight.grad} (requires_grad={lora_linear.weight.requires_grad})")
+    print(f"  - Gradiente en Bias base (congelado):      {lora_linear.bias.grad}")
+    print(f"  - Gradiente en B (up-proj):                Presente, norma = {lora_linear.lora_B.grad.norm().item():.6f} (NO nulo)")
+    print(f"  - Gradiente en A (down-proj):              Norma = {lora_linear.lora_A.grad.norm().item():.6f} (Estrictamente 0 por B=0)")
+    print(f"  - Gradiente hacia la entrada X (nabla_X):  Presente, norma = {x_train.grad.norm().item():.6f} (fluye a capas anteriores)")
+
+    assert lora_linear.weight.grad is None, "ERROR: ¡Los pesos base W_0 no deben recibir gradientes!"
+    assert lora_linear.lora_B.grad is not None and lora_linear.lora_B.grad.norm() > 0, "ERROR: B debe recibir gradiente no nulo al paso 0."
+    assert lora_linear.lora_A.grad.norm() == 0, "ERROR: A debe tener gradiente 0 en el paso 0 debido a B=0."
+    assert x_train.grad is not None and x_train.grad.norm() > 0, "ERROR: X debe recibir gradientes para las capas anteriores."
+    print("✓ CORRECTO: Aislamiento perfecto de W_0 y confirmación de la asimetría de inicialización.")
+
+    # 5. Paso de Optimización con AdamW y Rotura de Simetría
+    print("\n--- 7. OPTIMIZACIÓN CON AdamW Y ROTURA ORGÁNICA DE SIMETRÍA ---")
+    optimizer = torch.optim.AdamW([lora_linear.lora_A, lora_linear.lora_B], lr=1e-2)
+
+    # Paso 1 del optimizador: actualiza B con su gradiente no nulo
+    optimizer.step()
+    optimizer.zero_grad()
+
+    # En el paso 1, B ya no es cero:
+    norm_B_step1 = lora_linear.lora_B.norm().item()
+    print(f"Norma de B tras el paso 1: {norm_B_step1:.6f} (B ya no es cero)")
+
+    # Ahora ejecutamos un segundo forward y backward pass
+    output_step1 = lora_linear(x_train)
+    loss_step1 = F.mse_loss(output_step1, target)
+    loss_step1.backward()
+
+    norm_grad_A_step1 = lora_linear.lora_A.grad.norm().item()
+    norm_grad_B_step1 = lora_linear.lora_B.grad.norm().item()
+    print(f"[Gradientes al Paso 1]:")
+    print(f"  - Gradiente en B: Norma = {norm_grad_B_step1:.6f}")
+    print(f"  - Gradiente en A: Norma = {norm_grad_A_step1:.6f} (¡Ahora es NO nulo! Simetría rota)")
+    assert norm_grad_A_step1 > 0, "ERROR: A debe recibir gradientes tan pronto como B != 0."
+    print("✓ CORRECTO: La simetría se ha roto de forma natural en el paso 1.")
+
+    # 6. Mini bucle de entrenamiento (5 pasos adicionales)
+    print("\n--- 8. MINI-BUCLE DE ENTRENAMIENTO (CONVERGENCIA DE L) ---")
+    print(f"Paso 0: Pérdida = {loss.item():.6f}")
+    print(f"Paso 1: Pérdida = {loss_step1.item():.6f}")
+
+    # Guardamos copia del W_0 original para verificar que nunca cambia
+    w0_original = lora_linear.weight.clone()
+
+    for step in range(2, 6):
+        optimizer.step()
+        optimizer.zero_grad()
+        out = lora_linear(x_train)
+        l = F.mse_loss(out, target)
+        l.backward()
+        print(f"Paso {step}: Pérdida = {l.item():.6f}")
+
+    # Comprobar que W_0 no cambió en absoluto tras entrenar
+    w0_diff = (lora_linear.weight - w0_original).abs().max().item()
+    print(f"\nDiferencia máxima en W_0 tras 5 pasos de entrenamiento: {w0_diff:.10f}")
+    assert w0_diff == 0.0, "ERROR: W_0 ha sido modificado durante el entrenamiento."
+    print("✓ CORRECTO: W_0 se ha mantenido 100% inalterado durante todo el entrenamiento.")
+
+    # 7. Comparativa de Memoria VRAM en el Optimizador (Sección 2.3 de docs.md)
+    print("\n--- 9. HUELLA DE MEMORIA VRAM EN EL OPTIMIZADOR (AdamW) ---")
+    bytes_per_param_adam = 8  # 4 bytes (m_t) + 4 bytes (v_t)
+
+    vram_full_adam = base_params * bytes_per_param_adam
+    vram_lora_adam = lora_params * bytes_per_param_adam
+
+    print(f"Memoria estados AdamW en Full Fine-Tuning de la capa: {vram_full_adam / 1024:.2f} KB ({vram_full_adam:,} bytes)")
+    print(f"Memoria estados AdamW en LoRA (r={r}):                 {vram_lora_adam / 1024:.2f} KB ({vram_lora_adam:,} bytes)")
+    print(f"Reducción de VRAM del optimizador:                    {vram_full_adam / vram_lora_adam:.1f}x menos memoria")
     print("=" * 75)

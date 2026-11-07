@@ -81,20 +81,79 @@ Cada proyección lineal que se decide adaptar recibe **su propio par independien
 
 ## 2. Gradient Dynamics & Optimization
 
-### 2.1 Backpropagation Derivatives
-Given the loss function $\mathcal{L}$ and output gradient $\nabla_h \mathcal{L} \in \mathbb{R}^{b \times s \times d}$:
+### 2.1 Backpropagation Derivatives (Deducción por Regla de la Cadena)
+Consideremos la propagación hacia adelante de la rama LoRA descompuesta como una red lineal de 2 etapas sin activación no-lineal intermedia:
+1. **Activación intermedia latente:** $Z = X A^T \in \mathbb{R}^{N \times r}$ (donde $N = b \cdot s$)
+2. **Salida adaptadora:** $\Delta h = \frac{\alpha}{r} Z B^T \in \mathbb{R}^{N \times d}$
+3. **Salida combinada:** $h = X W_0^T + \Delta h \in \mathbb{R}^{N \times d}$
 
-1. **Gradient w.r.t $B$:**
-   $$\nabla_B \mathcal{L} = \frac{\alpha}{r} \sum_{i=1}^{b \cdot s} (\nabla_h \mathcal{L}_i) \cdot (X_i A^T)^T$$
-2. **Gradient w.r.t $A$:**
-   $$\nabla_A \mathcal{L} = \frac{\alpha}{r} \sum_{i=1}^{b \cdot s} (B^T \cdot \nabla_h \mathcal{L}_i) \cdot X_i^T$$
-3. **Base Weight $W_0$:**
-   $$\nabla_{W_0} \mathcal{L} \quad \text{is strictly omitted / bypassed during backward pass}.$$
+Dada la función de pérdida escalar $\mathcal{L}$ y el gradiente de salida que desciende de las capas superiores $\nabla_h \mathcal{L} = \frac{\partial \mathcal{L}}{\partial h} \in \mathbb{R}^{N \times d}$:
 
-### 2.2 Why Asymmetric Initialization ($A \sim \mathcal{N}, B = 0$)?
-* If both $A=0$ and $B=0$, $\nabla_A \mathcal{L} \propto B^T = 0$. Gradients to $A$ would be strictly zero at step 0, causing symmetry issues.
-* If both $A$ and $B$ were initialized randomly, then at step $0$, $\Delta W = \frac{\alpha}{r} B A \neq 0$. This would inject large random noise into a model that has already undergone billions of tokens of pre-training, destroying representations before training even begins.
-* Initializing $B=0$ guarantees $B \cdot A = 0$ at step 0, ensuring an exact identity start, while the random variance in $A$ breaks symmetry as soon as $B$ receives non-zero gradients.
+Por la regla de la suma:
+$$\frac{\partial \mathcal{L}}{\partial \Delta h} = \nabla_h \mathcal{L} \quad \text{y} \quad \frac{\partial \mathcal{L}}{\partial h_{\text{base}}} = \nabla_h \mathcal{L}$$
+
+#### 1. Gradiente respecto a la matriz $B$ ($\mathbb{R}^{d \times r}$):
+Como $\Delta h_i = \frac{\alpha}{r} Z_i B^T$, la derivada respecto a $B$ acumula sobre todos los tokens del lote ($N = b \cdot s$):
+$$\nabla_B \mathcal{L} = \frac{\alpha}{r} (\nabla_h \mathcal{L})^T Z = \frac{\alpha}{r} (\nabla_h \mathcal{L})^T (X A^T)$$
+* **Dimensión:** $[d \times N] \times [N \times r] \implies [d \times r]$.
+
+#### 2. Gradiente respecto a la activación latente $Z$ ($\mathbb{R}^{N \times r}$):
+El gradiente retrocede a través de $B$ hacia el espacio latente de rango $r$:
+$$\nabla_Z \mathcal{L} = \frac{\alpha}{r} (\nabla_h \mathcal{L}) B$$
+* **Dimensión:** $[N \times d] \times [d \times r] \implies [N \times r]$.
+
+#### 3. Gradiente respecto a la matriz $A$ ($\mathbb{R}^{r \times k}$):
+Dado que $Z = X A^T$:
+$$\nabla_A \mathcal{L} = (\nabla_Z \mathcal{L})^T X = \frac{\alpha}{r} \left( (\nabla_h \mathcal{L}) B \right)^T X$$
+* **Dimensión:** $[r \times N] \times [N \times k] \implies [r \times k]$.
+
+#### 4. Gradiente transmitido a la capa anterior ($\nabla_X \mathcal{L} \in \mathbb{R}^{N \times k}$):
+Aunque los pesos base $W_0$ están congelados y no se actualizan ($\nabla_{W_0} \mathcal{L} = \text{None}$), $W_0$ **sí actúa como transmisor** para que los gradientes sigan fluyendo hacia las capas anteriores del Transformer:
+$$\nabla_X \mathcal{L} = \underbrace{(\nabla_h \mathcal{L}) W_0}_{\text{flujo por pesos base}} + \underbrace{\frac{\alpha}{r} (\nabla_h \mathcal{L}) B A}_{\text{flujo por adaptador LoRA}}$$
+
+---
+
+### 2.2 Dinámica de la Inicialización Asimétrica ($A \sim \mathcal{N}, B = 0$) en el Paso 0
+
+La elección de inicializar $B = 0$ y $A \sim \mathcal{N}(0, \sigma^2)$ no es arbitraria; obedece a un equilibrio matemático crítico entre **preservación de representaciones** y **rotura de simetría**:
+
+1. **¿Qué ocurre si ambos $A=0$ y $B=0$?**
+   * $\nabla_A \mathcal{L} \propto B = 0$
+   * $\nabla_B \mathcal{L} \propto A = 0$
+   * Ambos gradientes serían estrictamente nulos en el paso 0. La red quedaría atrapada en un punto de silla sin poder aprender.
+2. **¿Qué ocurre si ambos $A$ y $B$ se inicializan aleatoriamente?**
+   * Al paso 0, $\Delta W = \frac{\alpha}{r} B \cdot A \neq 0$.
+   * Se inyectaría ruido gaussiano aleatorio sobre $W_0$, destruyendo instantáneamente el conocimiento adquirido durante el pre-entrenamiento.
+3. **La solución elegante de LoRA ($B = 0$, $A \neq 0$):**
+   * **Forward inicial:** $\Delta W = \frac{\alpha}{r} (0 \cdot A) = 0$. Comienza con un mapeo de identidad exacto.
+   * **Gradiente de $B$ en el paso 0:** $\nabla_B \mathcal{L} \propto (\nabla_h \mathcal{L})^T (X A^T) \neq 0$ (porque $A \neq 0$ y $X \neq 0$).
+   * **Gradiente de $A$ en el paso 0:** $\nabla_A \mathcal{L} \propto B^T = 0$.
+   * **Evolución en el paso 1:** El optimizador actualiza $B$:
+     $$B^{(1)} = B^{(0)} - \eta \cdot \nabla_B \mathcal{L} \neq 0$$
+     A partir del paso 1, como $B \neq 0$, tanto $A$ como $B$ reciben gradientes no nulos, rompiendo la simetría de forma completamente orgánica.
+
+---
+
+### 2.3 Impacto en Memoria VRAM de los Estados del Optimizador (AdamW)
+
+En el fine-tuning tradicional, el mayor consumidor de memoria VRAM no son los pesos, sino el **optimizador**:
+
+* **Optimizador AdamW:** Para cada parámetro escalar $\theta$, mantiene dos momentos en coma flotante de 32 bits ($4 \text{ bytes}$ cada uno):
+  1. Primer momento $m_t$ (media móvil del gradiente): $4 \text{ bytes}$
+  2. Segundo momento $v_t$ (varianza móvil del gradiente al cuadrado): $4 \text{ bytes}$
+  * **Sobrecoste por parámetro entrenable:** $8 \text{ bytes}$.
+* **Comparativa para un modelo de 7.000 millones de parámetros (7B):**
+  * **Full Fine-Tuning:**
+    * Pesos del modelo (fp16): $7 \times 2 = 14 \text{ GB}$
+    * Gradientes (fp16): $7 \times 2 = 14 \text{ GB}$
+    * Estados AdamW ($m_t, v_t$ en fp32): $7 \times 8 = 56 \text{ GB}$
+    * **Total solo en parámetros/optimizador:** $\sim 84 \text{ GB}$ de VRAM (requiere múltiples GPUs de 80 GB).
+  * **Fine-Tuning con LoRA ($r=8$, adaptando $W_q, W_v$ $\sim 0.1\%$ de parámetros):**
+    * Pesos base $W_0$ congelados (fp16): $14 \text{ GB}$
+    * Pesos LoRA $A, B$ (fp16): $\approx 7 \text{ MB}$
+    * Gradientes LoRA (fp16): $\approx 7 \text{ MB}$
+    * Estados AdamW (solo para $A, B$): $\approx 28 \text{ MB}$
+    * **Ahorro en optimizador:** De $56.000 \text{ MB}$ a $28 \text{ MB}$ (**reducción de $2000\times$**). Puede entrenarse en una única GPU de consumo (ej. RTX 3090/4090 de 24 GB).
 
 ---
 
