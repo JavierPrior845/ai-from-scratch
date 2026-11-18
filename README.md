@@ -51,6 +51,13 @@ This repository is organized as an evolving monorepo where each subdirectory con
 │   ├── docs.md                    # Mathematical derivations, gradient dynamics & weight merging
 │   └── main.py                    # Implementation fine tuning
 │
+├── 05_llmops_pipeline/             # Module 05: LLMOps Production Engineering & Serving
+│   ├── 01_optimization/           # Memory footprint, KV-Cache & quantization benchmarks
+│   ├── 02_deployment/             # Production serving with vLLM & decoupled API Gateway
+│   ├── 03_evaluation/             # Automated quality testing (G-Eval) & security Red Teaming
+│   ├── 04_observability/          # Distributed tracing, span waterfalls & telemetry (Opik/OTel)
+│   └── README.md                  # LLMOps pipeline architecture & implementation roadmap
+│
 └── README.md                       # Main Repository Overview (This file)
 ```
 
