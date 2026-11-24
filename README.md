@@ -103,6 +103,31 @@ The third module implements an autonomous **ReAct (Reason + Act)** Agent executi
 - **Sliding-Window Memory Manager:** Prevents Context Window degradation while keeping System Prompts permanently anchored.
 - **Deterministic Guardrails & HITL:** Intercepts high-risk operations and enforces Human-in-the-Loop approvals before dispatch.
 
+---
+
+## 🧬 Module 04: LoRA from Scratch (`04_lora_from_scratch`)
+
+The fourth module implements **Low-Rank Adaptation (LoRA)** parameter-efficient fine-tuning (PEFT) completely from first principles in pure PyTorch.
+
+### Key Components:
+- **Low-Rank Decomposition:** Reparameterizing weight updates $\Delta W = \frac{\alpha}{r} (B \cdot A)$ with rank $r \ll \min(d, k)$.
+- **Asymmetric Initialization:** $A \sim \mathcal{N}(0, \sigma^2)$ and $B = 0$ guaranteeing exact identity mapping at step 0 ($\Delta W = 0$).
+- **Associative Forward Pass:** $(X A^T) B^T$ projecting $k \to r \to d$ without materializing large dense intermediate matrices, cutting FLOPs up to $256\times$.
+- **Gradient Isolation & Memory Savings:** Base weights $W_0$ frozen (`requires_grad = False`), saving up to $2000\times$ in AdamW optimizer memory states.
+- **Production Weight Merging:** Bilinear fold $W_{\text{merged}} = W_0 + \frac{\alpha}{r} (B \cdot A)$ for zero-latency inference serving.
+
+---
+
+## ⚡ Module 05: LLMOps Pipeline & Production Engineering (`05_llmops_pipeline`)
+
+The fifth module bridges the gap between model building and industrial operation, addressing hardware bottlenecks, high-throughput serving, testing, and observability.
+
+### Key Components:
+- **01. Optimization & Hardware Benchmarking:** Memory-Bandwidth vs. Compute bounds (Roofline model), TTFT vs. TPOT streaming measurements, KV-Cache mechanics, and disaggregated prefill/decode architectures (Mooncake/Splitwise).
+- **02. Deployment & Serving:** Production engine integration and decoupled serving architectures.
+- **03. Evaluation:** Automated LLM-as-a-Judge quality metrics and Red Teaming safety test suites.
+- **04. Observability:** Distributed tracing, span waterfalls, and token/cost telemetry.
+
 
 ---
 
