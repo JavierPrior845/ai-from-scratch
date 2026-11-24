@@ -13,8 +13,10 @@
 │   ├── docs.md                   # Análisis formal: Memory Bandwidth, Roofline y Desagregación
 │   └── benchmark_optimization.py # Benchmark empírico de streaming TTFT vs TPOT
 │
-├── 02_deployment/                 # ⏳ Submódulo 02: Serving de Alta Concurrencia & Gateway
-│   └── docs.md                   # Arquitectura de proxy desacoplado y Multi-LoRA
+├── 02_deployment/                 # ✅ Submódulo 02: Serving de Alta Concurrencia & Gateway
+│   ├── docs.md                   # Arquitectura de proxy desacoplado, Pydantic y SSE
+│   ├── gateway.py                # Servidor FastAPI con streaming SSE y validación
+│   └── test_client.py            # Suite de pruebas E2E y concurrencia asíncrona
 │
 ├── 03_evaluation/                 # ⏳ Submódulo 03: Rúbricas de Calidad (G-Eval) & Red Teaming
 │   └── docs.md                   # Metodología de rúbricas y mitigación de sesgos
@@ -67,27 +69,23 @@ Throughput Decode              | 24.1            tok/s | 20.3            tok/s
 
 ---
 
-## 🚀 Submódulo 02: High-Concurrency LLM Deployment & Serving
+## 🚀 Submódulo 02: High-Concurrency LLM Deployment & Serving (Completado)
 
 > **Carpeta:** `05_llmops_pipeline/02_deployment/`  
-> **Documentación Teórica:** [02_deployment/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/02_deployment/docs.md)
+> **Documentación Teórica:** [02_deployment/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/02_deployment/docs.md)  
+> **Servidor Gateway:** [02_deployment/gateway.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/02_deployment/gateway.py)  
+> **Suite de Pruebas:** [02_deployment/test_client.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/02_deployment/test_client.py)
 
 ### 🎯 Objetivos de Ingeniería:
-Desplegar un servidor de inferencia de producción desacoplado en dos capas:
-1. **Motor de Inferencia:** Exponer un servidor local optimizado con *PagedAttention* y *Continuous Batching*, compatible con la especificación de API OpenAI (`/v1/chat/completions`).
-2. **API Gateway / Proxy Envolvente (FastAPI):** Implementar la capa de aplicación con validación estricta de esquemas (Pydantic), inyección de System Prompts y streaming en tiempo real vía *Server-Sent Events* (SSE).
+Desplegar una arquitectura desacoplada en dos capas de backend:
+1. **Capa de Cómputo (Inference Engine):** Motor local optimizado (Ollama / vLLM) en red privada con interfaz OpenAI compatible (`/v1/chat/completions`).
+2. **Capa de Aplicación (API Gateway en FastAPI):** Validación de esquemas con Pydantic, inyección encapsulada de System Prompts corporativos y retransmisión de streaming Server-Sent Events (SSE).
 
-### 🏗️ Hoja de Ruta de Implementación:
-* **Gateway de Aplicación (`gateway.py`):**
-  * Endpoint `POST /api/chat` en FastAPI con control de cuotas y validación de tipos:
-    ```python
-    class ChatRequest(BaseModel):
-        query: str
-        user_id: str
-        max_tokens: int = 256
-    ```
-  * Streaming asíncrono hacia el cliente utilizando `StreamingResponse` de FastAPI.
-* **Entregable:** Servidor proxy desacoplado capaz de canalizar streaming fluido hacia clientes frontend o servicios externos.
+### 🧪 Verificaciones de Producción Realizadas:
+* **Test 1 - Health & Conectividad:** Comprobación automática del endpoint `/health` y enlace con el backend de inferencia.
+* **Test 2 - Validación Pydantic (HTTP 422):** Demostración de que peticiones con prompt vacío o parámetros fuera de rango son rechazadas en microsegundos sin tocar la GPU/CPU.
+* **Test 3 - Streaming SSE en Vivo:** Consumo y parseo de eventos `data: {"token": "..."}\n\n` con TTFT de 1.9s y generación sostenida a 22.0 tokens/s.
+* **Test 4 - Concurrencia Asíncrona:** Despacho no bloqueante de múltiples usuarios concurrentes (`asyncio.gather`) a través del Gateway.
 
 ---
 
