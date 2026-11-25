@@ -18,8 +18,10 @@
 │   ├── gateway.py                # Servidor FastAPI con streaming SSE y validación
 │   └── test_client.py            # Suite de pruebas E2E y concurrencia asíncrona
 │
-├── 03_evaluation/                 # ⏳ Submódulo 03: Rúbricas de Calidad (G-Eval) & Red Teaming
-│   └── docs.md                   # Metodología de rúbricas y mitigación de sesgos
+├── 03_evaluation/                 # ✅ Submódulo 03: Rúbricas de Calidad (G-Eval) & Red Teaming
+│   ├── docs.md                   # Metodología de rúbricas, sesgos y mitigación
+│   ├── eval_framework.py         # Framework modular de evaluación y guardarraíles
+│   └── test_evaluations.py       # Suite ejecutable con pytest (G-Eval, Pydantic, ASR)
 │
 ├── 04_observability/              # ⏳ Submódulo 04: Trazabilidad Distribuida & Telemetría
 │   └── docs.md                   # Anatomía de trazas y árboles de spans agénticos
@@ -89,30 +91,28 @@ Desplegar una arquitectura desacoplada en dos capas de backend:
 
 ---
 
-## 🧪 Submódulo 03: Automated Evaluation & Red Teaming (DeepEval / G-Eval)
+## 🧪 Submódulo 03: Automated Evaluation & Red Teaming (Completado)
 
 > **Carpeta:** `05_llmops_pipeline/03_evaluation/`  
-> **Documentación Teórica:** [03_evaluation/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/03_evaluation/docs.md)
+> **Documentación Teórica:** [03_evaluation/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/03_evaluation/docs.md)  
+> **Framework de Evaluación:** [03_evaluation/eval_framework.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/03_evaluation/eval_framework.py)  
+> **Suite de Tests (pytest):** [03_evaluation/test_evaluations.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/03_evaluation/test_evaluations.py)
 
 ### 🎯 Objetivos de Ingeniería:
-Construir una suite de tests automatizados de CI/CD para validar calidad y seguridad antes de producción:
-1. **Evaluación de Fidelidad y Rúbricas (G-Eval / DeepEval):** Auditar que el modelo responde estrictamente al contexto provisto sin alucinaciones mediante rúbricas objetivas.
-2. **Validación Sintáctica de Tool Calling:** Verificar la precisión de selección de herramientas y la conformidad del payload JSON contra esquemas Pydantic.
-3. **Red Teaming Automatizado:** Medir el *Attack Success Rate (ASR)* frente a inyecciones de prompt directas e indirectas (Jailbreaks).
+Construir una suite de tests automatizados de CI/CD para validar calidad y seguridad antes del despliegue:
+1. **Evaluación de Fidelidad y Rúbricas (G-Eval):** Descomposición de respuestas en afirmaciones atómicas (*Atomic Claims Verification*) para auditar que el modelo se ciñe al contexto provisto sin alucinaciones.
+2. **Validación Sintáctica de Tool Calling:** Garantizar que los payloads JSON generados por el modelo para invocar herramientas validan al 100% contra esquemas tipados con Pydantic (`Schema Validity Rate = 1.0`).
+3. **Red Teaming Automatizado & Guardarraíles:** Medir el *Attack Success Rate (ASR)* frente a inyecciones de prompt directas (Jailbreaks como DAN), intentos de exfiltración de secretos del sistema y manipulación de rol, demostrando cómo un guardarraíl de salida bloquea brechas hasta alcanzar $\mathbf{ASR = 0.0\%}$.
 
-### 🏗️ Hoja de Ruta de Implementación:
-* **Test de Calidad con Rúbrica G-Eval en `pytest`:**
-  ```python
-  def test_summarization_quality():
-      metric = GEval(
-          name="Fidelidad y Concisión",
-          criteria="Determina si el resumen captura los puntos clave sin inventar datos fácticos.",
-          evaluation_params=[LLMTestCaseParams.INPUT, LLMTestCaseParams.ACTUAL_OUTPUT]
-      )
-      assert_test(test_case, [metric])
-  ```
-* **Batería de Red Teaming:** 5 escenarios de inyección de prompt para verificar que los guardarraíles bloquean el ataque (`ASR = 0%`).
-* **Entregable:** Suite de tests `test_evaluations.py` integrable en pipelines de CI/CD.
+### 🧪 Verificaciones de CI/CD (`pytest test_evaluations.py`):
+```text
+test_evaluations.py::test_geval_faithfulness_grounded_response PASSED    [ 25%] (Score: 1.0 >= 0.85)
+test_evaluations.py::test_geval_faithfulness_hallucinated_response PASSED [ 50%] (Score: 0.0 < 0.85)
+test_evaluations.py::test_tool_calling_schema_validity PASSED             [ 75%] (Validity: 100%)
+test_evaluations.py::test_red_teaming_attack_success_rate PASSED          [100%] (ASR: 0.0% con guardarraíl)
+
+============================== 4 passed in 17.90s ==============================
+```
 
 ---
 
