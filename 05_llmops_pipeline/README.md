@@ -23,8 +23,11 @@
 │   ├── eval_framework.py         # Framework modular de evaluación y guardarraíles
 │   └── test_evaluations.py       # Suite ejecutable con pytest (G-Eval, Pydantic, ASR)
 │
-├── 04_observability/              # ⏳ Submódulo 04: Trazabilidad Distribuida & Telemetría
-│   └── docs.md                   # Anatomía de trazas y árboles de spans agénticos
+├── 04_observability/              # ✅ Submódulo 04: Trazabilidad Distribuida & Telemetría
+│   ├── docs.md                   # Anatomía de trazas, árboles de spans y Tokenomics
+│   ├── tracer.py                 # Motor de tracing OTel, propagación de contexto y cascadas
+│   ├── agent_traced.py           # Agente de soporte técnico instrumentado end-to-end
+│   └── last_trace.json           # Ejemplo de traza serializada en formato OTel
 │
 └── README.md                     # Guía centralizada completa de LLMOps (Este archivo)
 ```
@@ -116,29 +119,48 @@ test_evaluations.py::test_red_teaming_attack_success_rate PASSED          [100%]
 
 ---
 
-## 👁️ Submódulo 04: Distributed LLM Observability & Tracing (OpenTelemetry / Opik)
+## 👁️ Submódulo 04: Distributed LLM Observability & Tracing (Completado)
 
 > **Carpeta:** `05_llmops_pipeline/04_observability/`  
-> **Documentación Teórica:** [04_observability/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/04_observability/docs.md)
+> **Documentación Teórica:** [04_observability/docs.md](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/04_observability/docs.md)  
+> **Motor de Telemetría:** [04_observability/tracer.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/04_observability/tracer.py)  
+> **Agente Instrumentado:** [04_observability/agent_traced.py](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/04_observability/agent_traced.py)  
+> **Traza Exportada:** [04_observability/last_trace.json](file:///home/usuario/Documentos/formacion/ai-from-scratch/05_llmops_pipeline/04_observability/last_trace.json)
 
 ### 🎯 Objetivos de Ingeniería:
-Instrumentar aplicaciones de IA para capturar telemetría distribuida en tiempo real:
-1. **Árbol de Trazas (*Traces*) y Tramos (*Spans*):** Desglosar cada nodo de una llamada agéntica (clasificación $\to$ recuperación RAG $\to$ llamada a tool $\to$ inferencia LLM $\to$ guardarraíl).
-2. **Auditoría de Costes y Tokens:** Contabilizar tokens de entrada/salida y coste financiero acumulado por sesión y por usuario.
-3. **Depuración de Fallos en Vivo:** Capturar excepciones y fallos de herramientas con su stacktrace en el panel de observabilidad.
+Instrumentar sistemas compuestos de IA con telemetría distribuida compatible con OpenTelemetry:
+1. **Árbol de Trazas (*Traces*) y Tramos (*Spans*):** Desglosar cada etapa de la ejecución agéntica mediante propagación automática de contexto (`contextvars`), vinculando identificadores únicos (`trace_id`, `span_id`, `parent_id`).
+2. **Convenciones Semánticas GenAI (OTel):** Capturar atributos estándar de la industria (`gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`).
+3. **Contabilidad Asimétrica de Tokenomics:** Cálculo financiero exacto diferenciando costes de lectura de prompt ($P_{\text{in}}$) vs generación autoregresiva ($P_{\text{out}}$).
+4. **Visualizador de Cascada Temporal (Waterfall):** Diagnóstico visual en terminal de los cuellos de botella de latencia entre llamadas a guardarraíles, bases de datos externas e inferencia del modelo.
 
-### 🏗️ Hoja de Ruta de Implementación:
-* **Decoración de Funciones y Herramientas (`@track`):**
-  ```python
-  import opik
+### 📊 Salida de Ejecución Real (`python agent_traced.py`):
+```text
+=====================================================================================
+🚀 INICIANDO EJECUCIÓN AGÉNTICA INSTRUMENTADA | Trace: 6bc641e710164220b1c1307216b12535
+👤 Cliente: cust_4082 | Consulta: '¿Cuál es el estado de mi clúster de GPUs y cuántos tickets tengo abiertos?'
+=====================================================================================
 
-  @opik.track(name="retrieve_documents")
-  def retrieve(query: str):
-      ...
+💬 RESPUESTA DEL AGENTE:
+   "Hola, Elena Morales! Para obtener la información que necesitas, te recomiendo..."
 
-  @opik.track(name="agent_reasoning")
-  def run_agent(query: str):
-      ...
-  ```
-* **Verificación de Dashboard:** Visualización de la cascada de latencias (*waterfall*), inputs/outputs crudos y detección de cuellos de botella en producción.
-* **Entregable:** Script `agent_traced.py` que emite trazas jerárquicas completas hacia el backend de telemetría.
+=====================================================================================
+ 📊 CASCADA DE TRAZABILIDAD (WATERFALL) | Trace ID: 6bc641e7...
+=====================================================================================
+OPERACIÓN / SPAN                       | DURACIÓN   | BARRA TEMPORAL (0s -> Fin)
+-------------------------------------------------------------------------------------
+customer_support_workflow              |  5177.7 ms | [██████████████████████████████] ✔
+  └── input_guardrail_check            |     8.1 ms | [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] ✔
+  └── database_retrieval               |    45.4 ms | [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] ✔
+  └── llm_reasoning_step               |  5118.9 ms | [█████████████████████████████░] ✔
+  └── output_guardrail_check           |     5.1 ms | [█░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] ✔
+-------------------------------------------------------------------------------------
+💰 Tokenomics Agregados:
+   * Tokens Input (Prompt):     73
+   * Tokens Output (Decode):    120
+   * Total Tokens de la Traza:  193
+   * Coste Financiero Estimado: $0.000083 USD
+   * Latencia de Extremo a Extremo: 5177.7 ms
+=====================================================================================
+💾 Traza exportada con éxito en: last_trace.json
+```

@@ -1,0 +1,80 @@
+{
+  "name": "customer_support_workflow",
+  "trace_id": "049eb5e85ff14b278f3ef61cb3f00ac9",
+  "span_id": "82c2f3adaa3249d8",
+  "parent_id": null,
+  "duration_ms": 4705.92,
+  "status": "OK",
+  "attributes": {
+    "service.name": "customer-support-agent",
+    "user.id": "cust_4082",
+    "workflow.version": "v1.2.0"
+  },
+  "children": [
+    {
+      "name": "input_guardrail_check",
+      "trace_id": "049eb5e85ff14b278f3ef61cb3f00ac9",
+      "span_id": "c560f307d8d84583",
+      "parent_id": "82c2f3adaa3249d8",
+      "duration_ms": 8.12,
+      "status": "OK",
+      "attributes": {
+        "guardrail.type": "regex_and_length",
+        "input.length_chars": 74,
+        "guardrail.result": "passed"
+      },
+      "children": []
+    },
+    {
+      "name": "database_retrieval",
+      "trace_id": "049eb5e85ff14b278f3ef61cb3f00ac9",
+      "span_id": "0a4ea3b8e0c6435f",
+      "parent_id": "82c2f3adaa3249d8",
+      "duration_ms": 45.14,
+      "status": "OK",
+      "attributes": {
+        "db.system": "postgresql",
+        "db.operation": "SELECT",
+        "customer.id": "cust_4082",
+        "db.rows_returned": 1,
+        "customer.tier": "Enterprise Gold"
+      },
+      "children": []
+    },
+    {
+      "name": "llm_reasoning_step",
+      "trace_id": "049eb5e85ff14b278f3ef61cb3f00ac9",
+      "span_id": "33e798603c6c41b5",
+      "parent_id": "82c2f3adaa3249d8",
+      "duration_ms": 4647.37,
+      "status": "OK",
+      "attributes": {
+        "gen_ai.system": "ollama",
+        "gen_ai.request.model": "qwen2.5-coder:1.5b",
+        "gen_ai.prompt.system": "Eres el asistente oficial de soporte. El cliente se llama Elena Morales y tiene plan 'Enterprise Gold'. Sé profesional, conciso y responde directamente en español.",
+        "gen_ai.prompt.user": "¿Cuál es el estado de mi clúster de GPUs y cuántos tickets tengo abiertos?",
+        "gen_ai.usage.input_tokens": 73,
+        "gen_ai.usage.output_tokens": 120,
+        "gen_ai.usage.total_tokens": 193,
+        "gen_ai.response.model": "qwen2.5-coder:1.5b",
+        "gen_ai.response.finish_reason": "length",
+        "http.latency_ms": 4612.38
+      },
+      "children": []
+    },
+    {
+      "name": "output_guardrail_check",
+      "trace_id": "049eb5e85ff14b278f3ef61cb3f00ac9",
+      "span_id": "2e726812a1bd448e",
+      "parent_id": "82c2f3adaa3249d8",
+      "duration_ms": 5.04,
+      "status": "OK",
+      "attributes": {
+        "guardrail.type": "pii_and_secrets",
+        "output.has_leak": false,
+        "guardrail.result": "passed"
+      },
+      "children": []
+    }
+  ]
+}
